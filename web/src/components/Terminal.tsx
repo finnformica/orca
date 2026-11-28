@@ -543,8 +543,12 @@ export function OrchestratorPage() {
     <div data-slot="orchestrator-page" data-keyboard-fill className={cn("flex flex-col", ORCHESTRATOR_PAGE_NARROW)}>
       {/* Narrow: the desktop's 48px row (it was 60px, padded 12px all round) with the conversation's
           12px at the sides; it is the phone's ONLY header here, Back included. At least 48px: the
-          agent menu's 36px touch target and the status line under it may need a little more. */}
-      <div data-slot="orchestrator-page-header" className="flex min-h-12 shrink-0 items-center gap-2 border-b py-1 max-md:px-3">
+          agent menu's 36px touch target and the status line under it may need a little more.
+          Sticky + opaque on a phone: with the top bar hidden here (`phoneBarePage`), this is the
+          only box WebKit finds at the top of the screen. iOS 26 blurs that band (its "scroll
+          pocket") unless a sticky or fixed box with a background sits there — the same fault
+          Newt had (finnformica/net-worth-tracker#382), fixed the same way. */}
+      <div data-slot="orchestrator-page-header" className="bg-background sticky top-0 z-10 flex min-h-12 shrink-0 items-center gap-2 border-b py-1 max-md:px-3">
         <Button size="icon" variant="ghost" className="-ml-2 size-9 shrink-0" aria-label="Back" onClick={() => history.back()}>
           <ArrowLeft className="size-4" />
         </Button>
