@@ -501,8 +501,9 @@ const AgentChat = memo(function AgentChat({ agent, displayName, branch, active, 
 
 // Desktop (where the route still works if visited directly): the viewport below the top bar, this
 // page's own h-12 header and the shell's main padding. Narrow: the shell's top bar is hidden on this
-// page (Shell's `phoneBarePage`), so the WHOLE page (header + chat) starts at the screen's top — it
-// pads itself clear of the notch — bleeds out of <main>'s padding, so its dividers run edge to edge,
+// page (Shell's `phoneBarePage`), so the WHOLE page (header + chat) starts at the screen's top — the
+// HEADER pads itself clear of the notch (never this wrapper: see the header's note) — bleeds out of
+// <main>'s padding, so its dividers run edge to edge,
 // and ends exactly at the bottom bar's top edge (Shell's BottomBar: 1px border + 6px + a 44px row +
 // max(6px, the safe-area inset)), so the bar alone accounts for the home indicator and the composer
 // gets no stray gap under it. Both in `--vvh`/safe-area terms like the Agent page's Chat tab
@@ -511,7 +512,7 @@ const AgentChat = memo(function AgentChat({ agent, displayName, branch, active, 
 // With the phone's keyboard up it is pinned to the visible area instead (`data-keyboard-fill`, styles.css).
 const ORCHESTRATOR_PAGE_HEIGHT = "md:h-[calc(var(--vvh,100dvh)-9.5rem)]";
 const ORCHESTRATOR_PAGE_NARROW =
-  "max-md:-mx-[max(1rem,env(safe-area-inset-left))] max-md:-mt-6 max-md:-mb-[calc(5.5rem+env(safe-area-inset-bottom))] max-md:pt-[env(safe-area-inset-top)] " +
+  "max-md:-mx-[max(1rem,env(safe-area-inset-left))] max-md:-mt-6 max-md:-mb-[calc(5.5rem+env(safe-area-inset-bottom))] " +
   "max-md:h-[calc(var(--vvh,100dvh)-3.1875rem-max(0.375rem,env(safe-area-inset-bottom)))]";
 
 /** The orchestrator as a routed page (`/orchestrator`): the phone destination every narrow-screen
@@ -544,11 +545,15 @@ export function OrchestratorPage() {
       {/* Narrow: the desktop's 48px row (it was 60px, padded 12px all round) with the conversation's
           12px at the sides; it is the phone's ONLY header here, Back included. At least 48px: the
           agent menu's 36px touch target and the status line under it may need a little more.
-          Sticky + opaque on a phone: with the top bar hidden here (`phoneBarePage`), this is the
-          only box WebKit finds at the top of the screen. iOS 26 blurs that band (its "scroll
-          pocket") unless a sticky or fixed box with a background sits there — the same fault
-          Newt had (finnformica/net-worth-tracker#382), fixed the same way. */}
-      <div data-slot="orchestrator-page-header" className="bg-background sticky top-0 z-10 flex min-h-12 shrink-0 items-center gap-2 border-b py-1 max-md:px-3">
+          Sticky + opaque on a phone, and it carries the status-bar inset ITSELF: with the top bar
+          hidden here (`phoneBarePage`), this must be the box WebKit finds at the very top of the
+          screen. iOS 26 blurs that band (its "scroll pocket") unless the element at the top centre
+          of the viewport, or one of its ancestors, is sticky or fixed with a background (WebKit
+          LocalFrameView::fixedContainerEdges → WKWebViewIOS.mm _shouldHideTopScrollPocket). #522
+          made this header sticky but left `pt-[env(safe-area-inset-top)]` on the page wrapper, so
+          the top ~59px was the wrapper's padding — a static, transparent box — and the blur stayed.
+          Newt's header (finnformica/net-worth-tracker#382) works because nothing pads above it. */}
+      <div data-slot="orchestrator-page-header" className="bg-background sticky top-0 z-10 flex min-h-12 shrink-0 items-center gap-2 border-b py-1 max-md:px-3 max-md:pt-[calc(0.25rem+env(safe-area-inset-top))]">
         <Button size="icon" variant="ghost" className="-ml-2 size-9 shrink-0" aria-label="Back" onClick={() => history.back()}>
           <ArrowLeft className="size-4" />
         </Button>

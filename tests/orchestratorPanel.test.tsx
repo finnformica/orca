@@ -684,10 +684,13 @@ test("the phone's Orca page (390px): the header's agent menu, the @ picker's age
     expect(header.contains(menu())).toBe(true);
     expect(header.className).toContain("min-h-12"); // grows for the 36px trigger and its status line
     // With the top bar hidden here, this header is the only box at the screen's top: sticky + opaque
-    // (bg-background) so iOS 26 WebKit paints its scroll-pocket blur over it, not the title (#525).
+    // (bg-background) AND it carries the status-bar inset itself, so iOS 26 WebKit finds it at the
+    // top centre of the screen and hides its scroll-pocket blur (#522 left the inset on the wrapper).
     expect(header.className).toContain("sticky");
     expect(header.className).toContain("top-0");
     expect(header.className).toContain("bg-background");
+    expect(header.className).toContain("max-md:pt-[calc(0.25rem+env(safe-area-inset-top))]");
+    expect(page.className).not.toContain("safe-area-inset-top");
     expect(menu().className).toContain("max-md:h-9");
     expect(menu().querySelector('[data-slot="agent-pill"]')!.textContent).toBe("Chief of Staff");
     expect(page.querySelector('[data-slot="agent-chat"]')).toBeNull();
