@@ -463,7 +463,10 @@ describe("the phone layout (390px, touch)", () => {
     expect(cls(page)).toContain("max-md:-mx-[max(1rem,env(safe-area-inset-left))]");
     expect(cls(page)).toContain("max-md:-mt-6");
     expect(cls(page)).toContain("max-md:-mb-[calc(5.5rem+env(safe-area-inset-bottom))]");
-    expect(cls(page)).toContain("max-md:pt-[env(safe-area-inset-top)]");
+    // The notch inset is the HEADER's padding, never the wrapper's: iOS 26 hides its top blur (the
+    // scroll pocket) only when the box at the top centre of the screen is sticky or fixed with a
+    // background. With the inset on this static wrapper, that box was the wrapper's padding.
+    expect(cls(page)).not.toContain("max-md:pt-[env(safe-area-inset-top)]");
     expect(cls(page)).toContain("max-md:h-[calc(var(--vvh,100dvh)-3.1875rem-max(0.375rem,env(safe-area-inset-bottom)))]");
     expect(page.className).not.toContain("3.5rem-env(safe-area-inset-top)-3.1875rem");
     // With the keyboard up it is pinned to the visible area instead (styles.css, data-keyboard-fill).
@@ -474,6 +477,7 @@ describe("the phone layout (390px, touch)", () => {
     const header = page.querySelector('[data-slot="orchestrator-page-header"]')!;
     expect(cls(header)).toEqual(expect.arrayContaining(["border-b", "min-h-12", "max-md:px-3"]));
     expect(cls(header)).not.toContain("max-md:p-3");
+    expect(cls(header)).toEqual(expect.arrayContaining(["sticky", "top-0", "bg-background", "max-md:pt-[calc(0.25rem+env(safe-area-inset-top))]"]));
     expect(header.querySelector('button[aria-label="Back"]')).not.toBeNull();
     expect(cls(page.querySelector('[data-slot="chat-composer-dock"]')!)).toEqual(expect.arrayContaining(["border-t", "max-md:p-3"]));
     expect(cls(page.querySelector(".overflow-y-auto")!)).toContain("p-3");
@@ -613,6 +617,38 @@ describe("the phone layout (390px, touch)", () => {
     off();
     expect(fill.hasAttribute("data-keyboard-owner")).toBe(false);
     fill.remove(); other.remove();
+  });
+
+  // iOS 26 WebKit blurs the top of the screen (its "scroll pocket") unless the element at the top
+  // centre of the viewport, or an ancestor of it, is sticky or fixed with a background. On a phone
+  // the status-bar inset (env(safe-area-inset-top)) is the top band, so the sticky box must carry
+  // that inset as its OWN padding, with no wrapper above it padding the top (#522 left the inset
+  // on the orchestrator page's wrapper, and the chat page stayed blurred).
+  test("every phone page top is one sticky opaque box that carries the status-bar inset itself", async () => {
+    const INSET = /pt-\[(calc\([^\]]*)?env\(safe-area-inset-top\)/;
+    const cls = (el: Element) => el.className.split(/\s+/);
+    const check = (top: Element) => {
+      expect(cls(top)).toContain("sticky");
+      expect(cls(top).some((c) => c === "top-0" || c === "max-md:top-0")).toBe(true);
+      expect(cls(top)).toContain("bg-background");
+      expect(top.className).toMatch(INSET);
+      // No ancestor pads the top on a phone: the inset is the sticky box's alone.
+      for (let el = top.parentElement; el; el = el.parentElement) expect(el.className).not.toMatch(INSET);
+    };
+    const go = async (path: string) => { await act(async () => { navigate(path); await flush(); await flush(); }); };
+    await mount("/", true); // the top bar
+    check($('header[data-slot="topbar"]')!);
+    await go("/orchestrator"); // the Orca page: no top bar, its own header is the first box
+    check($('[data-slot="orchestrator-page-header"]')!);
+    const page = $('[data-slot="orchestrator-page"]')!;
+    expect(page.firstElementChild).toBe($('[data-slot="orchestrator-page-header"]'));
+    await go("/r/local/feat-phone/chat"); // an agent's page: its sticky header
+    check($('[data-slot="agent-header"]')!.closest(".sticky")!);
+    // With the keyboard up the page is pinned (styles.css): that rule pads the sides only, so the
+    // header's inset is not doubled and the header stays the top box.
+    const css = await Bun.file(new URL("../web/src/styles.css", import.meta.url)).text();
+    const pinned = css.slice(css.indexOf("html[data-keyboard] [data-keyboard-fill][data-keyboard-owner] {"));
+    expect(pinned.slice(0, pinned.indexOf("}"))).toContain("padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);");
   });
 
   test("styles.css pins the keyboard's owner, never whatever holds the focus", async () => {

@@ -454,7 +454,8 @@ dialog[data-bottom-sheet][data-closing]::backdrop {
     z-index: 40;
     height: var(--vvh, 100dvh);
     margin: 0;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    /* No top inset here: the page's sticky header carries it (Terminal.tsx, the iOS 26 scroll pocket). */
+    padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
     background: var(--background);
   }
   /* Truncated text expands on tap (lib/viewport.ts expandTruncatedOnTap). */
