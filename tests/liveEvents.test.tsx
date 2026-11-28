@@ -9,6 +9,7 @@ import { apiFake } from "./apiFake";
 import * as store from "@/store";
 import { ChatPanel } from "@/views/Chat";
 import * as centre from "@/lib/notificationStore";
+import { resetEventsForTests } from "@/lib/events";
 import type { Row } from "@/store";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,6 +37,7 @@ afterEach(async () => {
   await act(async () => { root?.unmount(); });
   container?.remove();
   await setVisibility("visible");
+  resetEventsForTests(); // no stream, timer or pending reopen (L5) outlives this test file
 });
 
 test("two open chats share ONE stream; each hears only its own branch; hidden tab releases it and catches up on return", async () => {

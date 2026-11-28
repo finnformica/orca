@@ -94,3 +94,15 @@ export function subscribeTurns(repo: string, branch: string, handlers: TurnHandl
   syncEvents();
   return () => { subs.delete(sub); syncEvents(); };
 }
+
+/** Tests: close the stream, drop every subscription and clear the pending reopen timer, so a test
+ *  file's chat and a stream error's retry can never outlive it (`bun test` runs every file in one
+ *  process, so this module's state is otherwise shared across files). Call from `afterEach`/
+ *  `afterAll` in a test that opens the stream. Never called outside tests. */
+export function resetEventsForTests(): void {
+  clearTimeout(reopen);
+  reopen = undefined;
+  source?.close();
+  source = null;
+  subs.clear();
+}

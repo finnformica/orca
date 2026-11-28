@@ -9,6 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { apiFake } from "./apiFake";
 import * as store from "@/store";
 import { getDefaultStore } from "jotai";
+import { resetEventsForTests } from "@/lib/events";
 import { AskOrchestrator, ORCHESTRATOR_WINDOW_NAME, ORCHESTRATOR_WINDOW_URL, OrchestratorPage, OrchestratorPanel, OrchestratorWindow, isOrchestratorWindow } from "@/components/Terminal";
 import { Dock } from "@/components/Shell";
 import { SLIDE_MS } from "@/components/SidePanel";
@@ -41,6 +42,7 @@ afterEach(async () => {
   getDefaultStore().set(orchestratorOpenAtom, false);
   getDefaultStore().set(orchestratorPrefillAtom, null);
   getDefaultStore().set(orchestratorActivityAtom, { running: false, unread: false });
+  resetEventsForTests(); // no stream, timer or subscription from this file (or an earlier one) outlives it
 });
 // The shell's dock is where a docked panel renders (a portal), so the entry carries one.
 const Entry = () => <><AskOrchestrator /><Dock /><OrchestratorPanel /></>;
