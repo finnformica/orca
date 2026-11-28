@@ -683,6 +683,11 @@ test("the phone's Orca page (390px): the header's agent menu, the @ picker's age
     const header = page.querySelector<HTMLElement>('[data-slot="orchestrator-page-header"]')!;
     expect(header.contains(menu())).toBe(true);
     expect(header.className).toContain("min-h-12"); // grows for the 36px trigger and its status line
+    // With the top bar hidden here, this header is the only box at the screen's top: sticky + opaque
+    // (bg-background) so iOS 26 WebKit paints its scroll-pocket blur over it, not the title (#525).
+    expect(header.className).toContain("sticky");
+    expect(header.className).toContain("top-0");
+    expect(header.className).toContain("bg-background");
     expect(menu().className).toContain("max-md:h-9");
     expect(menu().querySelector('[data-slot="agent-pill"]')!.textContent).toBe("Chief of Staff");
     expect(page.querySelector('[data-slot="agent-chat"]')).toBeNull();
