@@ -134,7 +134,7 @@ async function fakeRest(req: Request, url: URL): Promise<Response> {
     const all = url.searchParams.get("state") === "all";
     const open = (await readJson("ORCA_PRLIST_FIXTURE", []) as any[]).map((f) => ({ ...f, state: "open" }));
     const doneList = all ? await readJson("ORCA_PRLIST_DONE_FIXTURE", []) : [];
-    const done = (Array.isArray(doneList) ? doneList : []).map((f) => ({ ...f, state: "closed" })) : [];
+    const done = (Array.isArray(doneList) ? doneList : []).map((f) => ({ ...f, state: "closed" }));
     const list = [...open, ...done].filter((f) => head === undefined || f.headRefName === head).sort((a, b) => (all ? b.number - a.number : 0));
     return json(list.map((f) => ({
       number: f.number, title: f.title, html_url: f.url, state: f.state, draft: Boolean(f.isDraft), auto_merge: f.autoMergeRequest ?? null, merged_at: f.mergedAt ?? null,
