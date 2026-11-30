@@ -24,6 +24,7 @@ import { addressNeedsAgent, addressPrPrompt, chatPrompt, cleanupDecision, contin
 import { providerOfModel } from "../shared/models";
 import { GITHUB_CHECK, isAgentProvider, type AgentOutcome, type AgentProvider, type TurnOrigin } from "../shared/agent";
 import type { Side } from "../shared/rooms";
+import { duplicatePrBlock } from "../shared/prState";
 
 /** The --model for a run: the card's pinned model, else the config's default — a Claude id, so it
  *  applies to Claude only (an unpinned Codex/Cursor run takes that CLI's own default). */
@@ -385,14 +386,17 @@ export async function placement(
 
 /** Open the PR for a finished worker's branch (the repo's `mergePolicy.autoPr`): title from the
  *  workstream, body from the worker's outcome and its commits, ready for review — not a draft, so the
- *  merge queue can take it. Nothing when the repo has no remote, the branch already has a PR, or it
- *  has no commits of its own. */
+ *  merge queue can take it. Nothing when the repo has no remote, the branch already has a PR, it
+ *  has no commits of its own, or its last PR merged at this tip (`duplicatePrBlock`). */
 export async function openWorkerPr(repo: RepoConfig, branch: string, worktreePath: string, result: { outcome?: AgentOutcome; response?: string }): Promise<{ number: number; url: string } | undefined> {
   if (!(await git.hasRemote(repo.repoPath))) return undefined;
   if ((await prSync.openPrs(repo)).some((p) => p.branch === branch)) return undefined; // the database's PR state; a stale miss makes GitHub refuse the create
   const base = await git.resolveBase(repo.repoPath, repo.baseBranch);
   const { commits } = await git.changeSummary(worktreePath, base);
   if (!commits.length) return undefined;
+  // A squash merge leaves the branch ahead of base: with no commit since the merge, a new PR is a duplicate.
+  const block = duplicatePrBlock(await gh.latestPrForBranch(worktreePath, branch), await git.headSha(worktreePath));
+  if (block) { console.log(`orca: no PR opened for ${repo.name}/${branch}: ${block}`); return undefined; }
   const e = (await db.enrichment(repo.name))[branch] ?? {};
   const title = (typeof e.title === "string" && e.title.trim()) || branch;
   await git.pushBranch(worktreePath, branch);

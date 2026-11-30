@@ -204,8 +204,10 @@ Opus 5.5. To change this, use the model picker in its panel.
    worker opens the PR for that worker. The PR is ready, not draft. The title comes from the card.
    The body comes from the outcome and the commits. A clean finish has these conditions: the run is
    done, the check did not fail, there are commits ahead of base, and there is no PR. The report then
-   shows `Orca opened PR #N`. Without `autoPr`, promote the branch from the card. **Promote** creates
-   the PR as ready or as a draft. It can also add the preview label.
+   shows `Orca opened PR #N`. Orca opens no PR when the branch's last PR merged at the branch tip.
+   It logs one line with the reason. New commits after the merge get a new PR. Without `autoPr`,
+   promote the branch from the card. **Promote** creates the PR as ready or as a draft. It can also
+   add the preview label.
 2. **Mark for merge.** Use `orca merge --when-green` (from the orchestrator), **Merge when green** in
    the PR menu, or `POST /api/prs/merge-when-green`. You can also mark a branch that has no PR. The
    branch goes into the queue when its PR exists. Orca stores the mark in the database, so the mark

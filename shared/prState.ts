@@ -47,3 +47,18 @@ export function prEvents(old: PrFacts | undefined, next: PrFacts, now: number): 
   }
   return out;
 }
+
+/** The branch's most recent PR, as GitHub reports it: its state and its head commit (for a merged
+ *  PR, the head when it merged). */
+export type LatestPr = { number: number; state: "OPEN" | "MERGED" | "CLOSED"; head?: string };
+
+/** Why a new PR for this branch must NOT be opened, else undefined. Pure. A squash merge leaves the
+ *  branch different from base, so a later run on the same workstream once opened a second PR with the
+ *  merged diff (or an empty one) and the merge queue merged it again. The rule: the branch's most
+ *  recent PR is merged and the tip is that PR's merged head (no commit since the merge). New commits
+ *  after the merge, or a PR closed without a merge, do not block a new PR. */
+export function duplicatePrBlock(latest: LatestPr | undefined, tip: string): string | undefined {
+  if (latest?.state !== "MERGED" || !latest.head || !tip) return undefined;
+  if (latest.head !== tip) return undefined;
+  return `PR #${latest.number} merged at this tip (${tip.slice(0, 7)}) and the branch has no commit since`;
+}

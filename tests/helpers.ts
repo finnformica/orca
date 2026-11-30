@@ -48,7 +48,8 @@ esac
 // - ORCA_GH_VIEW_DENY: logins whose token cannot see a repository (server/repos.ts tries the next).
 // - ORCA_GH_GRAPHQL_LIMITED / ORCA_GH_CORE_LIMITED: that budget is spent until the epoch second
 //   they hold — a 403 with GitHub's rate-limit headers. `GET /rate_limit` reports both (it is free).
-//   REST `GET …/pulls` lists the open-PR fixture in REST's shape (the GraphQL-spent fallback).
+//   REST `GET …/pulls` lists the open-PR fixture in REST's shape (the GraphQL-spent fallback);
+//   `?head=owner:branch` filters it, `&state=all` adds ORCA_PRLIST_DONE_FIXTURE (autoPr's duplicate check).
 //   ORCA_GH_GRAPHQL_RATE_ERROR: GraphQL answers 200 with a RATE_LIMITED error (no reset in it).
 const env = (k: string) => process.env[k];
 const read = async (k: string): Promise<string | undefined> => { const f = env(k); if (!f) return undefined; try { return await readFile(f, "utf8"); } catch { return undefined; } };
@@ -128,9 +129,15 @@ async function fakeRest(req: Request, url: URL): Promise<Response> {
   const spent = env("ORCA_GH_CORE_LIMITED");
   if (spent) return limited("core", spent);
   if (/\/pulls$/.test(p) && req.method === "GET") {
-    const list = await readJson("ORCA_PRLIST_FIXTURE", []) as any[];
+    // `head=owner:branch` filters by branch; `state=all` adds the done fixture (merged / closed), newest first.
+    const head = url.searchParams.get("head")?.split(":").slice(1).join(":");
+    const all = url.searchParams.get("state") === "all";
+    const open = (await readJson("ORCA_PRLIST_FIXTURE", []) as any[]).map((f) => ({ ...f, state: "open" }));
+    const doneList = all ? await readJson("ORCA_PRLIST_DONE_FIXTURE", []) : [];
+    const done = (Array.isArray(doneList) ? doneList : []).map((f) => ({ ...f, state: "closed" })) : [];
+    const list = [...open, ...done].filter((f) => head === undefined || f.headRefName === head).sort((a, b) => (all ? b.number - a.number : 0));
     return json(list.map((f) => ({
-      number: f.number, title: f.title, html_url: f.url, state: "open", draft: Boolean(f.isDraft), auto_merge: f.autoMergeRequest ?? null,
+      number: f.number, title: f.title, html_url: f.url, state: f.state, draft: Boolean(f.isDraft), auto_merge: f.autoMergeRequest ?? null, merged_at: f.mergedAt ?? null,
       head: { ref: f.headRefName, sha: f.headRefOid }, base: { ref: f.baseRefName }, user: { login: f.author?.login ?? token.replace(/^tok-/, "") },
     })));
   }

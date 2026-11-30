@@ -268,6 +268,9 @@ const commitExists = (cwd: string, ref: string) =>
  *  commit, so a plain `merge-base --is-ancestor` on it errors on the unknown object instead of
  *  answering "no" — fetch `branch` once and retry before giving up. Best-effort: a failed fetch
  *  (offline, local-only repo) just leaves the check unconfirmed. */
+/** The commit the worktree's HEAD points at. */
+export const headSha = (worktreePath: string): Promise<string> => git(worktreePath, "rev-parse", "HEAD").then((s) => s.trim());
+
 export async function isAncestor(repoPath: string, maybeAncestor: string, head: string, branch: string): Promise<boolean> {
   const check = () => git(repoPath, "merge-base", "--is-ancestor", maybeAncestor, head).then(() => true, () => false);
   if (await check()) return true;
