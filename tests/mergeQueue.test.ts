@@ -17,7 +17,7 @@ import * as verbs from "../server/verbs";
 import { run } from "../server/run";
 import { parseConfigDocument, type OrcaConfig, type RepoConfig } from "../server/config";
 import { deniedPaths, isWorkerProblem, mergeVerdict, pathMatches, workerPrBody, type MergePolicy } from "../web/src/workstream";
-import { installFakeGh, makeScratchRepo, recordGhArgs, restorePath, setPrListFixture, setViewFixture } from "./helpers";
+import { installFakeGh, makeScratchRepo, recordGhArgs, restorePath, setDonePrListFixture, setPrListFixture, setViewFixture } from "./helpers";
 import { freshSchema, type TestDb } from "./pg";
 
 let pg: TestDb, repoPath: string, prevDb: string | undefined;
@@ -210,6 +210,23 @@ test("M5: auto-PR opens a finished worker's branch as a ready PR, titled from th
   // A branch that already has a PR is left alone.
   await setPrListFixture([{ number: 123, title: "Add cache", headRefName: "feat", baseRefName: "main", url: "u", state: "OPEN", isDraft: false, mergeable: "MERGEABLE", reviewDecision: "", statusCheckRollup: [], comments: [], author: { login: "me" }, reviews: [], labels: [] }]);
   expect(await verbs.openWorkerPr(r, "feat", wt, { response: "again" })).toBeUndefined();
+  // PR #123 squash-merged at the tip: the branch still differs from main, but a second PR is a duplicate.
+  const tip = await git.headSha(wt);
+  const merged = { number: 123, title: "Add cache", headRefName: "feat", headRefOid: tip, baseRefName: "main", url: "u", state: "MERGED", mergedAt: new Date().toISOString(), isDraft: false, author: { login: "me" } };
+  await setPrListFixture([]);
+  await setDonePrListFixture([merged]);
+  await setViewFixture(merged); // how the sync reads #123's end once it leaves the open list
+  const posts = async () => (await ghArgs()).split("\n").filter((l) => l.startsWith("POST /repos/acme/app/pulls ")).length;
+  const before = await posts();
+  expect(await verbs.openWorkerPr(r, "feat", wt, { response: "address run" })).toBeUndefined();
+  expect(await posts()).toBe(before);
+  // A commit after the merge is new work: it gets its own PR.
+  await writeFile(join(wt, "more.ts"), "export {};\n");
+  await run(["git", "-C", wt, "add", "."]);
+  await run(["git", "-C", wt, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "Add more"]);
+  expect((await verbs.openWorkerPr(r, "feat", wt, { response: "follow-up" }))?.number).toBe(123);
+  expect(await posts()).toBe(before + 1);
+  delete process.env.ORCA_PRLIST_DONE_FIXTURE;
   await rm(remote, { recursive: true, force: true });
 });
 

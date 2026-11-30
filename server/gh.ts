@@ -1,6 +1,7 @@
 import { forRepo, GitHubError, GitHubNotFoundError, GitHubRateLimitError } from "./github";
 import { mergeSafe } from "../web/src/workstream";
 import { extractPreviewUrl } from "./previewUrl";
+import type { LatestPr } from "../shared/prState";
 
 export type CiStatus = "none" | "pending" | "passing" | "failing";
 export type ReviewStatus = "none" | "review_required" | "changes_requested" | "approved";
@@ -529,6 +530,16 @@ export async function prRest(cwd: string, pr: number): Promise<{ number: number;
     number: p.number ?? pr, state: p.merged_at ? "MERGED" : p.state === "closed" ? "CLOSED" : "OPEN", branch: p.head?.ref ?? "", head: p.head?.sha || undefined,
     base: p.base?.ref || undefined, title: p.title ?? "", url: p.html_url ?? "", isDraft: Boolean(p.draft), mergedAt: ms(p.merged_at), closedAt: ms(p.closed_at),
   };
+}
+
+/** The branch's most recent PR in any state (REST `GET pulls?head=`, newest first), else undefined.
+ *  Read at once before a create, not from the sync table: a merge seconds ago must count. */
+export async function latestPrForBranch(cwd: string, branch: string): Promise<LatestPr | undefined> {
+  const c = await forRepo(cwd, "latestPrForBranch");
+  const pulls = await c.rest<any[]>(`{repo}/pulls?head=${encodeURIComponent(`${c.owner}:${branch}`)}&state=all&sort=created&direction=desc&per_page=1`);
+  const p = pulls?.[0];
+  if (!p) return undefined;
+  return { number: p.number, state: p.merged_at ? "MERGED" : p.state === "closed" ? "CLOSED" : "OPEN", head: p.head?.sha || undefined };
 }
 
 const REQUIRED_TTL_MS = 5 * 60_000;
