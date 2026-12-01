@@ -11,6 +11,10 @@
 // keeps it (fixed and green, it merges) and is reported once per head commit — a notification, and a
 // problem report that wakes the orchestrator when the PR is its work. A merge is a notification and a
 // clean report (batched like a worker finishing).
+//
+// `mergePolicy.allPrs` marks EVERY open, non-draft PR of the repo on each tick, whatever its author
+// (`by: "policy"`, workstream.ts `policyMarkPlan`). A person's cancel leaves a `mergeCancelled` memo
+// with the head commit, so the policy does not mark that head again.
 import * as agent from "./agent";
 import * as db from "./db";
 import * as primary from "./primary";
@@ -21,11 +25,12 @@ import * as notify from "./notify";
 import { runsHere, type OrcaConfig, type RepoConfig } from "./config";
 import { repoHere } from "./verbs";
 import { mergedNotification } from "../shared/notifications";
-import { mergeQueueReport, mergeRefusal, mergeVerdict, type AgentActivity, type MergeMark, type MergeVerdict } from "../web/src/workstream";
+import { mergeQueueReport, mergeRefusal, mergeVerdict, policyMarkPlan, type AgentActivity, type MergeCancelMemo, type MergeMark, type MergeVerdict } from "../web/src/workstream";
 
 /** How often marked PRs are looked at. A check run takes minutes; a minute's lag on a merge is fine. */
 export const MERGE_POLL_MS = 60_000;
 const MARK = "mergeWhenGreen";
+const CANCELLED = "mergeCancelled";
 
 // Wired in index.ts: a report for the orchestrator (forwarded to its instance when it lives elsewhere).
 // A hook, not an import, because the orchestrator imports this module for its `merge` verb.
@@ -60,7 +65,7 @@ export async function request(cfg: OrcaConfig, repo: RepoConfig, target: { pr?: 
   } else if (branch) pr = (await prSync.openPrs(repo).catch(() => [])).find((p) => p.branch === branch)?.number;
   if (!branch) throw new Error("merge needs --pr <number> or --branch <branch>");
   const mark: MergeMark = { pr, small: opts.small || undefined, by: opts.by, at: Date.now(), exempt: opts.bypassPolicy || undefined };
-  await db.patchEnrichment(repo.name, branch, { [MARK]: mark });
+  await db.patchEnrichment(repo.name, branch, { [MARK]: mark, [CANCELLED]: null });
   if (!pr) return `Marked ${repo.name}/${branch} merge-when-green; it has no PR yet, and is merged once one is open, green and clean.`;
   const verdict = await look(cfg, repo, branch, mark);
   switch (verdict.action) {
@@ -71,9 +76,30 @@ export async function request(cfg: OrcaConfig, repo: RepoConfig, target: { pr?: 
   }
 }
 
-/** Unmark. */
-export async function cancel(repo: RepoConfig, branch: string): Promise<void> {
-  await db.patchEnrichment(repo.name, branch, { [MARK]: null });
+/** Unmark. `byPerson` (orca merge --cancel, the PR menu) also leaves a memo with the head commit,
+ *  so mergePolicy.allPrs does not mark that head again. */
+export async function cancel(repo: RepoConfig, branch: string, opts: { byPerson?: boolean; pr?: number } = {}): Promise<void> {
+  if (!opts.byPerson) { await db.patchEnrichment(repo.name, branch, { [MARK]: null }); return; }
+  const pr = opts.pr ?? markOf((await db.enrichment(repo.name))[branch])?.pr;
+  const sha = pr ? (await prSync.prByNumber(repo, pr).catch(() => undefined))?.head : undefined;
+  // No head known (a PR the sync never read): the next policy pass pins the head it sees.
+  const memo: MergeCancelMemo = { sha, at: Date.now() };
+  await db.patchEnrichment(repo.name, branch, { [MARK]: null, [CANCELLED]: memo });
+}
+
+/** mergePolicy.allPrs: mark each open, non-draft PR with no mark and no memo for its head. With the
+ *  policy off, forget every memo, so turning it on again starts clean. */
+async function policyPass(repo: RepoConfig): Promise<void> {
+  const enrich = await db.enrichment(repo.name);
+  const on = repo.mergePolicy?.allPrs === true;
+  if (!on && !Object.values(enrich).some((e) => e?.[CANCELLED])) return; // nothing to do: no GitHub read
+  const open = on ? await gh.openPrsAnyAuthor(repo.repoPath) : [];
+  for (const step of policyMarkPlan(repo.mergePolicy, open, enrich, Date.now())) {
+    if (step.action === "mark") await db.patchEnrichment(repo.name, step.branch, { [MARK]: step.mark, ...(step.forgetMemo ? { [CANCELLED]: null } : {}) });
+    else if (step.action === "unmark") await db.patchEnrichment(repo.name, step.branch, { [MARK]: null });
+    else if (step.action === "memo") await db.patchEnrichment(repo.name, step.branch, { [CANCELLED]: step.memo });
+    else await db.patchEnrichment(repo.name, step.branch, { [CANCELLED]: null });
+  }
 }
 
 let ticking = false;
@@ -84,6 +110,7 @@ export async function tick(cfg: OrcaConfig): Promise<void> {
   ticking = true;
   try {
     for (const repo of queueRepos(cfg)) {
+      await policyPass(repo).catch(db.logUnlessDown(`orca: merge queue policy pass for ${repo.name} failed`));
       const marked = Object.entries(await db.enrichment(repo.name)).filter(([, e]) => markOf(e));
       watching.set(prSync.repoKey(repo), new Set(marked.map(([, e]) => markOf(e)!.pr).filter((n): n is number => Boolean(n))));
       if (!marked.length) continue;
@@ -125,8 +152,10 @@ async function look(cfg: OrcaConfig, repo: RepoConfig, branch: string, mark: Mer
   const verdict = mergeVerdict(repo.mergePolicy, mark, gate, activity);
   const e = (await db.enrichment(repo.name))[branch] ?? {};
   const title = (typeof e.title === "string" && e.title) || gate.title;
-  const theirs = mark.by === "orchestrator" || Boolean(e.orchestrated); // whose problem a red PR is
-  const report = (v: MergeVerdict) => mergeQueueReport({ repo: repo.name, branch, title, pr, verdict: v, url: gate.url });
+  // Whose problem a red PR is. A policy mark is nobody's workstream: the report is how the
+  // orchestrator hears of it.
+  const theirs = mark.by === "orchestrator" || mark.by === "policy" || Boolean(e.orchestrated);
+  const report = (v: MergeVerdict) => mergeQueueReport({ repo: repo.name, branch, title, pr, verdict: v, url: gate.url, by: mark.by, author: mark.author });
   switch (verdict.action) {
     case "wait": return verdict;
     case "gone": await cancel(repo, branch); return verdict;
@@ -140,6 +169,8 @@ async function look(cfg: OrcaConfig, repo: RepoConfig, branch: string, mark: Mer
     }
     case "refuse": {
       await cancel(repo, branch);
+      // The policy must not mark and refuse this head again each minute.
+      if (mark.by === "policy") await db.patchEnrichment(repo.name, branch, { [CANCELLED]: { sha: gate.headSha, at: Date.now() } satisfies MergeCancelMemo });
       await notify.emit({ repo: repo.name, branch, kind: "merge_refused", title, link: { pr }, key: `merge-refused:${repo.name}#${pr}:${gate.headSha}`, body: `Not merged on green: ${verdict.why}.` });
       if (theirs) await reportHook?.(report(verdict));
       return verdict;

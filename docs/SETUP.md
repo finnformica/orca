@@ -341,7 +341,7 @@ Why: the old rule (`agentTimeoutMinutes`) stopped a run after a fixed wall-clock
 | `agentMaxBudgetUsd` | none | `--max-budget-usd` for each run (stop reason `budget_reached`). |
 | `agentMemoryMaxGb` | `4` | The memory ceiling for each run. See [§11](#11-memory-ceilings). |
 | `runsOn` | any instance | The default instance for new workstreams. |
-| `mergePolicy` | never merge, never open PRs | `{ whenGreen: "never"\|"small"\|"any", denyPaths: [globs], autoPr: bool }`. See [WORKFLOW.md](WORKFLOW.md#from-finished-run-to-merged-pr). |
+| `mergePolicy` | never merge, never open PRs | `{ whenGreen: "never"\|"small"\|"any", denyPaths: [globs], autoPr: bool, allPrs: bool }`. `allPrs` marks every open, non-draft PR of the repo, of any author. It needs `whenGreen: "any"`. See [WORKFLOW.md](WORKFLOW.md#from-finished-run-to-merged-pr). |
 | `modelEscalation` | `suggest` | `"apply"` pins a worker to the next higher model after two failures in sequence. |
 | `previewServices` | `[]` | `[{ name, command, open?, onStop? }]`. See [§9](#9-previews-and-the-template-database). |
 | `previewSecureContext` | `false` | Set it when the app needs a secure context (for example `crypto.randomUUID`). Then the box serves the preview over HTTPS on its ts.net name, and a laptop page on localhost gets a forward to `http://localhost:<port>`. See section 9. |

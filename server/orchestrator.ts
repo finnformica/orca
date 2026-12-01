@@ -1554,7 +1554,7 @@ export async function mergeWhenGreen(cfg: OrcaConfig, repo: RepoConfig, body: { 
   if (body.cancel) {
     const branch = body.branch ?? (body.pr ? (await prSync.prByNumber(repo, body.pr))?.branch : undefined);
     if (!branch) throw new Error("cancel needs --pr or --branch");
-    await mergeQueue.cancel(repo, branch);
+    await mergeQueue.cancel(repo, branch, { byPerson: true, pr: body.pr });
     return `Unmarked ${repo.name}/${branch}: it is no longer merged on green.`;
   }
   return mergeQueue.request(cfg, repo, { pr: body.pr, branch: body.branch }, { small: body.small, by });

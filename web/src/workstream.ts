@@ -1651,6 +1651,10 @@ export type MergePolicy = {
   /** Open a PR for an orchestrated worker's branch when its run finishes clean (title from the
    *  workstream, body from its outcome), so the orchestrator never opens one by hand. */
   autoPr?: boolean;
+  /** Mark EVERY open, non-draft PR of the repo merge-when-green, whatever its author (`by:
+   *  "policy"`). Needs `whenGreen: "any"`. A mark a person removed stays off for that head commit
+   *  (`mergeCancelled`) until a new head is pushed or the policy is turned off and on again. */
+  allPrs?: boolean;
 };
 export const MERGE_WHEN_GREEN = ["never", "small", "any"] as const;
 
@@ -1672,7 +1676,9 @@ export const deniedPaths = (files: string[], globs: string[] | undefined): strin
 /** A PR marked merge-when-green, as stored on its branch's enrichment (`mergeWhenGreen`). */
 export type MergeMark = {
   pr?: number; // absent until the branch has a PR (marked before the worker finished)
-  small?: boolean; by?: "orchestrator" | "user"; at: number;
+  small?: boolean; by?: "orchestrator" | "user" | "policy"; at: number;
+  /** The PR's author, on a `policy` mark (mergePolicy.allPrs): the report names it. */
+  author?: string;
   /** The head commit a red/conflict was last reported for — once per push, not once per poll. */
   reportedSha?: string;
   /** Set only by the Enable-auto-merge fallback (GitHub refused it): this mark is the user's own
@@ -1731,13 +1737,54 @@ export function mergeVerdict(policy: MergePolicy | undefined, mark: Pick<MergeMa
 }
 
 /** The report the orchestrator hears from the queue — a worker-report line, so the chat and the
- *  batching rules treat it like one: `— merged` is clean, `— merge blocked: …` wakes it. Pure. */
-export function mergeQueueReport(input: { repo: string; branch: string; title?: string; pr: number; verdict: MergeVerdict; url?: string }): string {
+ *  batching rules treat it like one: `— merged` is clean, `— merge blocked: …` wakes it. A `policy`
+ *  mark (mergePolicy.allPrs) is not an Orca workstream: its report names the PR's author. Pure. */
+export function mergeQueueReport(input: { repo: string; branch: string; title?: string; pr: number; verdict: MergeVerdict; url?: string; by?: MergeMark["by"]; author?: string }): string {
   const head = `${WORKER_EVENT_MARKER} ${input.repo}/${input.branch}${input.title ? ` "${input.title}"` : ""}`;
   const v = input.verdict;
-  if (v.action === "merge") return [`${head} — merged`, `Merge queue: squash-merged PR #${input.pr} on green.${input.url ? ` ${input.url}` : ""}`].join("\n");
-  if (v.action === "red") return [`${head} — merge blocked: ${v.why} (PR #${input.pr})`, `Merge queue: still marked merge-when-green; it merges itself once this is fixed and green. To fix it: orca address --repo ${input.repo} --branch ${input.branch}`].join("\n");
-  return [`${head} — merge refused: ${v.why} (PR #${input.pr})`, "Merge queue: unmarked. Say it is ready for the user to merge."].join("\n");
+  const policy = input.by === "policy";
+  const whose = policy ? ` PR by ${input.author ? `@${input.author}` : "an unknown author"}, marked by the repo's mergePolicy.allPrs.` : "";
+  if (v.action === "merge") return [`${head} — merged`, `Merge queue: squash-merged PR #${input.pr} on green.${whose}${input.url ? ` ${input.url}` : ""}`].join("\n");
+  if (v.action === "red") {
+    const fix = policy
+      ? `It is not an Orca workstream: tell its author, or fix it with orca address --repo ${input.repo} --branch ${input.branch}`
+      : `To fix it: orca address --repo ${input.repo} --branch ${input.branch}`;
+    return [`${head} — merge blocked: ${v.why} (PR #${input.pr})`, `Merge queue:${whose} ${policy ? "Still" : "still"} marked merge-when-green; it merges itself once this is fixed and green. ${fix}`].join("\n");
+  }
+  return [`${head} — merge refused: ${v.why} (PR #${input.pr})`, `Merge queue:${whose} ${policy ? "Unmarked" : "unmarked"}. Say it is ready for the user to merge.`].join("\n");
+}
+
+/** A person's cancel of a mark (`mergeCancelled` on the branch's enrichment): the head commit it was
+ *  cancelled on. mergePolicy.allPrs does not mark that PR again until a new head is pushed, or the
+ *  policy is turned off (which forgets every memo) and on again. A denyPaths refusal of a policy
+ *  mark writes one too, so the policy does not mark and refuse the same head each minute. */
+export type MergeCancelMemo = { sha?: string; at: number };
+/** An open PR as the policy pass sees it (REST `GET pulls`). */
+export type PolicyPr = { number: number; branch: string; head?: string; isDraft: boolean; author?: string; fork?: boolean };
+export type PolicyStep =
+  | { branch: string; action: "mark"; mark: MergeMark; forgetMemo: boolean }
+  | { branch: string; action: "unmark" } // a policy mark on a PR that went back to draft
+  | { branch: string; action: "memo"; memo: MergeCancelMemo } // pin a memo that has no head yet
+  | { branch: string; action: "forget" }; // the policy is off: drop the memo
+/** What mergePolicy.allPrs changes this minute: mark each open, non-draft PR that has no mark and no
+ *  memo for its head. Never touches a person's or the orchestrator's mark. A fork's PR is skipped:
+ *  enrichment is keyed by branch name, and a fork's `main` is not ours. Pure. */
+export function policyMarkPlan(policy: MergePolicy | undefined, open: PolicyPr[], enrich: Record<string, { mergeWhenGreen?: unknown; mergeCancelled?: unknown } | undefined>, now: number): PolicyStep[] {
+  const memoOf = (b: string) => { const m = enrich[b]?.mergeCancelled as MergeCancelMemo | undefined; return m && typeof m === "object" ? m : undefined; };
+  const markOf = (b: string) => { const m = enrich[b]?.mergeWhenGreen as MergeMark | undefined; return m && typeof m === "object" ? m : undefined; };
+  if (!policy?.allPrs || policy.whenGreen !== "any") return Object.keys(enrich).filter(memoOf).map((branch) => ({ branch, action: "forget" as const }));
+  const out: PolicyStep[] = [];
+  for (const p of open) {
+    if (p.fork || !p.branch) continue;
+    const mark = markOf(p.branch);
+    if (p.isDraft) { if (mark?.by === "policy") out.push({ branch: p.branch, action: "unmark" }); continue; }
+    if (mark) continue;
+    const memo = memoOf(p.branch);
+    if (memo && !memo.sha) { if (p.head) out.push({ branch: p.branch, action: "memo", memo: { ...memo, sha: p.head } }); continue; }
+    if (memo && (!p.head || memo.sha === p.head)) continue;
+    out.push({ branch: p.branch, action: "mark", mark: { pr: p.number, by: "policy", author: p.author, at: now }, forgetMemo: Boolean(memo) });
+  }
+  return out;
 }
 
 // ---- automatic PR upkeep (server/upkeep.ts): Address PR without anyone pressing it ----

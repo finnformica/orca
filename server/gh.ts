@@ -522,6 +522,16 @@ export async function openPrsRest(cwd: string, known: PrSummary[]): Promise<PrSu
   });
 }
 
+/** Every open PR of the repo, any author (REST `GET pulls`, ETag, first 100): what
+ *  mergePolicy.allPrs marks. The sync's own open list is `author:@me` only. */
+export async function openPrsAnyAuthor(cwd: string): Promise<Array<{ number: number; branch: string; head?: string; isDraft: boolean; author?: string; fork: boolean }>> {
+  const pulls = await (await forRepo(cwd, "openPrsAnyAuthor")).rest<any[]>("{repo}/pulls?state=open&per_page=100");
+  return (pulls ?? []).map((p) => ({
+    number: p.number, branch: p.head?.ref ?? "", head: p.head?.sha || undefined, isDraft: Boolean(p.draft), author: p.user?.login || undefined,
+    fork: Boolean(p.head?.repo?.full_name && p.base?.repo?.full_name && p.head.repo.full_name !== p.base.repo.full_name),
+  }));
+}
+
 /** One PR by REST (`GET pulls/<n>`, ETag): how a PR that left the open list ended, with no GraphQL. */
 export async function prRest(cwd: string, pr: number): Promise<{ number: number; state: "OPEN" | "MERGED" | "CLOSED"; branch: string; head?: string; base?: string; title: string; url: string; isDraft: boolean; mergedAt?: number; closedAt?: number }> {
   const p = await (await forRepo(cwd, "prRest")).rest<any>(`{repo}/pulls/${pr}`);

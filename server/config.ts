@@ -377,10 +377,12 @@ export function parseConfigDocument(doc: unknown): { config?: OrcaConfig; errors
       const m = r.mergePolicy as Record<string, unknown> | null;
       if (!m || typeof m !== "object" || Array.isArray(m)) errors.push(`${where}.mergePolicy must be an object`);
       else {
-        for (const k of Object.keys(m)) if (!["whenGreen", "denyPaths", "autoPr"].includes(k)) errors.push(`${where}.mergePolicy.${k} is not a known setting (whenGreen, denyPaths, autoPr)`);
+        for (const k of Object.keys(m)) if (!["whenGreen", "denyPaths", "autoPr", "allPrs"].includes(k)) errors.push(`${where}.mergePolicy.${k} is not a known setting (whenGreen, denyPaths, autoPr, allPrs)`);
         if (m.whenGreen !== undefined && !MERGE_WHEN_GREEN.includes(m.whenGreen as never)) errors.push(`${where}.mergePolicy.whenGreen must be one of ${MERGE_WHEN_GREEN.join(", ")}`);
         if (m.denyPaths !== undefined && !(Array.isArray(m.denyPaths) && m.denyPaths.every((g) => typeof g === "string" && g.trim()))) errors.push(`${where}.mergePolicy.denyPaths must be an array of path globs`);
         if (m.autoPr !== undefined && typeof m.autoPr !== "boolean") errors.push(`${where}.mergePolicy.autoPr must be true or false`);
+        if (m.allPrs !== undefined && typeof m.allPrs !== "boolean") errors.push(`${where}.mergePolicy.allPrs must be true or false`);
+        else if (m.allPrs === true && m.whenGreen !== "any") errors.push(`${where}.mergePolicy.allPrs needs whenGreen "any"`);
       }
     }
     if (r.previewSecureContext !== undefined && typeof r.previewSecureContext !== "boolean") {

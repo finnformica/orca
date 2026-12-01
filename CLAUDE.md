@@ -1078,7 +1078,9 @@ subagents; Orca does not model that). `server/orchestrator.ts` is all of it.
   orchestrator's PRs, a `— merge blocked:` worker-problem report that wakes it. A merge is a `merged`
   notification and a clean `— merged` report (batched like a finish). **The policy is per-repo
   config, not prose in its notes:** `mergePolicy: { whenGreen: "never" | "small" | "any", denyPaths:
-  [globs], autoPr }` — absent means never; `small` takes only PRs marked `--small`; a PR touching a
+  [globs], autoPr, allPrs }` (`allPrs`, needs `any`: each tick marks EVERY open non-draft PR of any
+  author `by: "policy"`; a person's cancel leaves `mergeCancelled` with the head sha, so the policy
+  skips that PR until a new head or the option goes off and on) — absent means never; `small` takes only PRs marked `--small`; a PR touching a
   `denyPaths` glob (e.g. `server/db.ts` for migrations, `server/cgroup.ts`, `deploy/`) is refused
   when marked AND re-checked at merge time (a later push can add one), unmarked, and notified
   (`merge_refused`). `autoPr: true` has an orchestrated worker's clean finish (done, check not

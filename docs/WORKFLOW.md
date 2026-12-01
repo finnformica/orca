@@ -228,7 +228,8 @@ prompt:
 "mergePolicy": {
   "whenGreen": "small",          // "never" (the default when absent) | "small" | "any"
   "denyPaths": ["server/db.ts", "server/cgroup.ts", "deploy/"],
-  "autoPr": true
+  "autoPr": true,
+  "allPrs": false                // true: mark EVERY open, non-draft PR (needs whenGreen "any")
 }
 ```
 
@@ -239,6 +240,29 @@ prompt:
   refused PR and sends you a notification (`merge_refused`). With this rule, "small UI PRs merge
   themselves, but migrations and infra wait for a human".
 - If the repo does not permit GitHub auto-merge, Orca squash-merges directly when it is safe.
+
+**All PRs (`allPrs: true`).** Use this option when every PR of the repo must merge on green.
+Orca rejects the option when `whenGreen` is not `"any"`. The rules:
+
+- Each minute, the merge queue reads every open PR of the repo (REST `GET pulls`, one call). It
+  marks each open, non-draft PR that has no mark. The author does not matter: Orca, a person or a
+  bot (dependabot). The mark has `by: "policy"` and the PR's author, so the card shows its origin.
+- Orca skips a draft. Orca marks it when it leaves draft. A policy mark on a PR that goes back to
+  draft is removed.
+- Orca skips a PR from a fork. Orca keys the mark by branch name, and a fork's branch is not a
+  branch of the repo.
+- Orca never changes a mark by you or the orchestrator.
+- **Cancel rule.** When you cancel a mark (`orca merge --cancel` or the PR menu), Orca keeps the
+  head commit in the memo `mergeCancelled` on the branch. Orca does not mark that PR again until one
+  of these events occurs:
+  - A new head commit is pushed to the PR.
+  - The option is turned off and on again. With the option off, the next pass removes every memo.
+    Keep it off for one minute or more.
+- `denyPaths` apply as for each mark. A refusal removes the mark and sends `merge_refused`. Orca
+  also keeps the memo for that head, so it does not mark and refuse the PR again each minute.
+- Red CI or a conflict is reported one time for each head commit, as for each mark. These PRs are
+  not Orca workstreams, so the merge queue report wakes the orchestrator. The report gives the PR
+  author and the failing checks.
 
 ### Automatic PR upkeep
 

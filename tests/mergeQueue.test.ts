@@ -16,7 +16,7 @@ import * as orchestrator from "../server/orchestrator";
 import * as verbs from "../server/verbs";
 import { run } from "../server/run";
 import { parseConfigDocument, type OrcaConfig, type RepoConfig } from "../server/config";
-import { deniedPaths, isWorkerProblem, mergeVerdict, pathMatches, workerPrBody, type MergePolicy } from "../web/src/workstream";
+import { deniedPaths, isWorkerProblem, mergeVerdict, pathMatches, policyMarkPlan, workerPrBody, type MergePolicy } from "../web/src/workstream";
 import { installFakeGh, makeScratchRepo, recordGhArgs, restorePath, setDonePrListFixture, setPrListFixture, setViewFixture } from "./helpers";
 import { freshSchema, type TestDb } from "./pg";
 
@@ -258,7 +258,11 @@ test("M6: the policy is pure, and lives in the repo's config document", () => {
   const doc = (mergePolicy: unknown) => ({ repos: [{ name: "app", repoPath: "/a", worktreeRoot: "/a/.wt", baseBranch: "main", mergePolicy }] });
   expect(parseConfigDocument(doc({ whenGreen: "always" })).errors).toEqual(["repos[0].mergePolicy.whenGreen must be one of never, small, any"]);
   expect(parseConfigDocument(doc({ denyPaths: "deploy/" })).errors).toEqual(["repos[0].mergePolicy.denyPaths must be an array of path globs"]);
-  expect(parseConfigDocument(doc({ autoPR: true })).errors).toEqual(["repos[0].mergePolicy.autoPR is not a known setting (whenGreen, denyPaths, autoPr)"]);
+  expect(parseConfigDocument(doc({ autoPR: true })).errors).toEqual(["repos[0].mergePolicy.autoPR is not a known setting (whenGreen, denyPaths, autoPr, allPrs)"]);
+  expect(parseConfigDocument(doc({ whenGreen: "small", allPrs: true })).errors).toEqual(['repos[0].mergePolicy.allPrs needs whenGreen "any"']);
+  expect(parseConfigDocument(doc({ allPrs: true })).errors).toEqual(['repos[0].mergePolicy.allPrs needs whenGreen "any"']);
+  expect(parseConfigDocument(doc({ whenGreen: "any", allPrs: "yes" })).errors).toEqual(["repos[0].mergePolicy.allPrs must be true or false"]);
+  expect(parseConfigDocument(doc({ whenGreen: "any", autoPr: true, allPrs: true })).errors).toEqual([]);
   const ok = { whenGreen: "small", denyPaths: ["server/db.ts", "server/cgroup.ts", "deploy/"], autoPr: true };
   expect(parseConfigDocument(doc(ok)).config?.repos[0]?.mergePolicy).toEqual(ok as MergePolicy);
 });
@@ -368,4 +372,93 @@ test("M9: a head that moves while the agent is busy needs CI green again on the 
   } finally {
     await claude.restore();
   }
+});
+
+/** An open PR as `gh pr list` and REST `GET pulls` read it from the fixture. */
+const openPr = (over: Partial<{ number: number; branch: string; sha: string; isDraft: boolean; author: string }> = {}) => ({
+  number: over.number ?? 7, title: "Bump lodash", headRefName: over.branch ?? "feat", headRefOid: over.sha ?? "sha1", baseRefName: "main", url: "u", state: "OPEN",
+  isDraft: over.isDraft ?? false, mergeable: "MERGEABLE", reviewDecision: "", statusCheckRollup: [], comments: [], author: { login: over.author ?? "dependabot" }, reviews: [], labels: [],
+});
+
+test("M10: mergePolicy.allPrs marks every open PR of any author; drafts wait; a person's cancel holds until a new head or the policy goes off", async () => {
+  const r = repo({ whenGreen: "any", allPrs: true });
+  // A draft is not marked.
+  await setPrListFixture([openPr({ isDraft: true })]);
+  await pr({ ci: "FAILURE", isDraft: true });
+  await mergeQueue.tick(cfg(r));
+  expect(await mark()).toBeUndefined();
+
+  // Out of draft, red: marked by the policy, reported once with the author and the failing check.
+  await setPrListFixture([openPr()]);
+  await pr({ ci: "FAILURE" });
+  await mergeQueue.tick(cfg(r));
+  await mergeQueue.tick(cfg(r));
+  expect(await mark()).toMatchObject({ pr: 7, by: "policy", author: "dependabot", reportedSha: "sha1" });
+  expect(await merges()).toEqual([]);
+  expect(await kinds()).toEqual(["pr_ci_failed"]);
+  expect(reports).toHaveLength(1);
+  expect(reports[0]).toStartWith('[worker finished] r/feat "Add cache" — merge blocked: CI failing: check (PR #7)');
+  expect(reports[0]).toContain("PR by @dependabot, marked by the repo's mergePolicy.allPrs.");
+  expect(isWorkerProblem(reports[0]!)).toBe(true);
+
+  // A person cancels it: the policy does not mark that head again.
+  await pr({ ci: "SUCCESS" });
+  expect(await orchestrator.tool(cfg(r), "merge", { repo: "r", pr: "7", cancel: "" })).toContain("Unmarked r/feat");
+  expect((await db.enrichment("r")).feat?.mergeCancelled).toMatchObject({ sha: "sha1" });
+  await mergeQueue.tick(cfg(r));
+  expect(await mark()).toBeUndefined();
+  expect(await merges()).toEqual([]);
+
+  // A new head is pushed: marked again, and merged once green and clean.
+  await setPrListFixture([openPr({ sha: "sha2" })]);
+  await pr({ ci: "SUCCESS", sha: "sha2" });
+  await mergeQueue.tick(cfg(r));
+  expect(await merges()).toEqual(["mergePullRequest 7"]);
+  expect(await mark()).toBeUndefined();
+  expect((await db.enrichment("r")).feat?.mergeCancelled).toBeUndefined();
+  expect(reports.at(-1)!.split("\n")[0]).toBe('[worker finished] r/feat "Add cache" — merged');
+  expect(reports.at(-1)).toContain("PR by @dependabot");
+});
+
+test("M11: a policy mark refused by denyPaths is unmarked, notified, and not marked again for that head", async () => {
+  const r = repo({ whenGreen: "any", allPrs: true, denyPaths: ["deploy/"] });
+  await setPrListFixture([openPr({ author: "leehornflow" })]);
+  await pr({ ci: "SUCCESS", files: ["deploy/x.sh"] });
+  await mergeQueue.tick(cfg(r));
+  await mergeQueue.tick(cfg(r));
+  expect(await merges()).toEqual([]);
+  expect(await mark()).toBeUndefined();
+  expect(await kinds()).toEqual(["merge_refused"]);
+  expect(reports).toHaveLength(1);
+  expect(reports[0]).toContain("merge refused: it touches deploy/x.sh");
+  expect(reports[0]).toContain("PR by @leehornflow");
+});
+
+test("M12: policyMarkPlan — marks only unmarked open non-draft PRs, keeps a person's mark, drops a policy mark on a draft, forgets memos when off", () => {
+  const on: MergePolicy = { whenGreen: "any", allPrs: true };
+  const open = [
+    { number: 1, branch: "a", head: "h1", isDraft: false, author: "x" },
+    { number: 2, branch: "b", head: "h2", isDraft: false },
+    { number: 3, branch: "c", head: "h3", isDraft: true },
+    { number: 4, branch: "d", head: "h4", isDraft: false },
+    { number: 5, branch: "main", head: "h5", isDraft: false, fork: true },
+    { number: 6, branch: "f", head: "h6", isDraft: false },
+  ];
+  const enrich = {
+    b: { mergeWhenGreen: { pr: 2, by: "user", at: 1 } },
+    c: { mergeWhenGreen: { pr: 3, by: "policy", at: 1 } },
+    d: { mergeCancelled: { sha: "h4", at: 1 } },
+    f: { mergeCancelled: { at: 1 } },
+  };
+  expect(policyMarkPlan(on, open, enrich, 9)).toEqual([
+    { branch: "a", action: "mark", mark: { pr: 1, by: "policy", author: "x", at: 9 }, forgetMemo: false },
+    { branch: "c", action: "unmark" },
+    { branch: "f", action: "memo", memo: { sha: "h6", at: 1 } },
+  ]);
+  // d's head moves: marked, and the memo goes.
+  expect(policyMarkPlan(on, [{ number: 4, branch: "d", head: "h4b", isDraft: false }], enrich, 9)).toEqual([
+    { branch: "d", action: "mark", mark: { pr: 4, by: "policy", author: undefined, at: 9 }, forgetMemo: true },
+  ]);
+  // Off: nothing is marked, every memo is forgotten.
+  expect(policyMarkPlan({ whenGreen: "any" }, open, enrich, 9)).toEqual([{ branch: "d", action: "forget" }, { branch: "f", action: "forget" }]);
 });
