@@ -1,17 +1,10 @@
-// What the chat composer gets from the clipboard, as Files or text. Pure apart from the one
-// `clipboard.read()` call, so the parse is testable without a browser.
+// What the chat composer gets from a paste event, as Files or text. Pure, so it's testable without
+// a browser.
 //
-// Why the phone needs its own path: on iOS a plain <textarea> is not rich-editable, so WebKit offers
-// the callout's Paste only when the pasteboard holds a URL or text (WKContentViewInteraction.mm,
-// `supportedPlainTextPasteboardTypes`; image types are in the rich list only). A copied photo or
-// screenshot holds only an image: iOS shows no Paste and fires no paste event. The composer's
-// "Paste from clipboard" item reads the clipboard itself with `navigator.clipboard.read()`.
-//
-// A non-image file (an .xlsx, a PDF) copied in the Files app is out of reach of both: WebKit's
-// `clipboard.read()` gives only text/plain, text/html, text/uri-list and image/png, and a native
-// app can put the file as a path in text. When a paste event does fire with the file, WebKit puts
-// it in `clipboardData.files` / `items`, which `pastedFiles` reads. Otherwise the file picker
-// ("Photo or file", then Choose File) is the way, and the composer says so (CLIPBOARD_EMPTY).
+// Why a copied file's path is not text to keep: a non-image file (an .xlsx, a PDF) copied in the
+// Files app may arrive as a plain-text path (`file://…`, or an iOS app container path) rather than
+// the file itself. The path means nothing to an agent, so `isFilePathText` catches it and the
+// composer says to use the paperclip's native file picker instead (CLIPBOARD_EMPTY).
 
 export type PasteItem = { kind: string; type: string; getAsFile(): File | null };
 export type PasteData = { items?: ArrayLike<PasteItem> | null; files?: ArrayLike<File> | null };
@@ -35,53 +28,5 @@ export function isFilePathText(text: string): boolean {
   return lines.length > 0 && lines.every((l) => /^file:\/\//i.test(l) || /^\/(private\/)?var\/mobile\//.test(l));
 }
 
-export type ClipboardEntry = { types: readonly string[]; getType(type: string): Promise<Blob> };
-export type ClipboardReader = { read?: () => Promise<readonly ClipboardEntry[]> };
-
-const TEXT_TYPES = new Set(["text/plain", "text/html", "text/uri-list"]);
-const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/svg+xml": "svg", "text/markdown": "md", "application/pdf": "pdf" };
-
-/** A name for a pasted file: `pasted-image.png`, `pasted-image-2.png`, … (`n` counts from 1). */
-export function pastedFileName(type: string, n: number): string {
-  const ext = EXT[type] ?? (type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin");
-  const kind = type.startsWith("image/") ? "image" : "file";
-  return `pasted-${kind}${n > 1 ? `-${n}` : ""}.${ext}`;
-}
-
-/** The clipboard as files (every item with a non-text type; iOS gives a photo as `image/png`) or,
- *  with none, its plain text — never a bare file path (`isFilePathText`), which reads as empty. Call it straight from the tap: WebKit refuses a read after an `await`
- *  breaks the user gesture, so `read()` is the first thing this does. */
-export async function readClipboard(clipboard: ClipboardReader | undefined): Promise<{ files: File[]; text: string }> {
-  if (!clipboard?.read) throw new ClipboardUnavailable();
-  const entries = await clipboard.read();
-  const files: File[] = [];
-  let text = "";
-  for (const entry of entries) {
-    const type = entry.types.find((t) => !TEXT_TYPES.has(t));
-    if (type) {
-      const blob = await entry.getType(type);
-      files.push(new File([blob], pastedFileName(type, files.length + 1), { type }));
-    } else if (!text && entry.types.includes("text/plain")) {
-      text = await (await entry.getType("text/plain")).text();
-    }
-  }
-  return { files, text: isFilePathText(text) ? "" : text };
-}
-
-/** No `navigator.clipboard.read` here: an old browser, or a page that is not a secure context
- *  (plain http on the tailnet). */
-export class ClipboardUnavailable extends Error {
-  constructor() { super("clipboard read unavailable"); this.name = "ClipboardUnavailable"; }
-}
-
-/** Nothing usable came through: an empty clipboard, or a copied file iOS does not give a web page. */
-export const CLIPBOARD_EMPTY = "Nothing to paste. iOS gives a web page only images and text, not a copied file. Tap Photo or file, then Choose File.";
-
-/** The composer's error line for a failed clipboard read. */
-export function clipboardError(err: unknown): string {
-  const name = err instanceof Error || (typeof err === "object" && err && "name" in err) ? String((err as { name: unknown }).name) : "";
-  if (name === "ClipboardUnavailable") return "This page cannot read the clipboard. Open Orca at its https address, or use Photo or file.";
-  if (name === "NotAllowedError") return "Paste was not allowed. Tap Paste in the bubble that shows, or use Photo or file.";
-  if (name === "DataError" || name === "NotFoundError") return CLIPBOARD_EMPTY;
-  return `Paste failed: ${err instanceof Error ? err.message : String(err)}`;
-}
+/** Nothing usable came through: a paste of only a copied file's path, with no file behind it. */
+export const CLIPBOARD_EMPTY = "Nothing to paste. iOS gives a web page only images and text, not a copied file. Tap the paperclip, then Choose File.";
