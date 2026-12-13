@@ -38,7 +38,7 @@ import * as tasks from "./tasks";
 import { taskTool } from "./taskTool";
 import { parseTaskId, parseTaskKind, taskIds, taskRef } from "../shared/tasks";
 import * as errands from "./errands";
-import { ERRAND_REPO, errandBranch, errandBriefFromTask, errandTaskId } from "../shared/errands";
+import { ERRAND_REPO, errandBranch, errandBriefFromTask, errandRefusal, errandTaskId } from "../shared/errands";
 import { selfServer } from "./servers";
 import { stateDir } from "./state";
 import { API_PORT } from "./ports";
@@ -940,6 +940,8 @@ async function assignNew(cfg: OrcaConfig, agentName: string, words: string[], ar
   if (id === undefined) throw new Error("usage: orca task assign <id> --new [--model <id>] [--to <agent>]");
   const t = await tasks.get(id);
   if (!t) throw new Error(`no task ${taskRef(id)} (orca task list)`);
+  const refusal = errandRefusal(t); // before the owner changes: a refused assign changes nothing
+  if (refusal) throw new Error(refusal);
   const model = typeof args.model === "string" && args.model ? args.model : MODEL_LADDER.find((m) => /DEFAULT/.test(m.when))!.id;
   if (!providerOfModel(model)) throw new Error(`"${model}" is not a model: ${MODEL_LADDER.map((m) => m.id).join(", ")}`);
   const to = typeof args.to === "string" && args.to.trim() ? args.to.trim() : undefined;

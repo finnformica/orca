@@ -53,10 +53,10 @@ printf '{"type":"result","subtype":"success","result":"## Outcome\\\\nFound it."
   await db.close();
 });
 afterEach(async () => {
-  agent.onRunFinished(undefined);
-  agent.onQueuedMessage(async () => {});
   await rm(hold, { force: true });
   await idle();
+  agent.onRunFinished(undefined);
+  agent.onQueuedMessage(async () => {});
   await agent.flushHistory();
   await db.close();
   await pg.drop();
@@ -182,6 +182,7 @@ test("E5: task assign --new starts an errand from the task's text and sets the o
   // `assign --new t<id>` (the id as the switch's value) works too; a code task is refused.
   const code = await tasks.create({ title: "Add cache" });
   await expect(orchestrator.tool(cfg(), "task", { _: ["assign"], new: `t${code.id}` })).rejects.toThrow("is a code task");
+  expect((await tasks.get(code.id))!.owner).toBeUndefined();
 });
 
 test("E6: the errand's report reaches the chief like a worker's, with no PR and no push", async () => {
