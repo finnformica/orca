@@ -43,6 +43,7 @@ import * as agents from "./agents";
 import { AGENT_VERBS, agentOfBranch, cleanReportsTo, defaultAgentName } from "../shared/agents";
 import * as scheduledWake from "./scheduledWake";
 import { handleMemory } from "./memoryRoutes";
+import { handleTasks } from "./taskRoutes";
 import * as primary from "./primary";
 import { scrubbedEnv } from "./env";
 import * as mergeQueue from "./mergeQueue";
@@ -802,6 +803,9 @@ async function api(req: Request, url: URL): Promise<Response> {
   // The Memory page (server/memoryRoutes.ts): Postgres only, answered here, never forwarded.
   const memoryAnswer = await handleMemory(req, url, body);
   if (memoryAnswer) return memoryAnswer;
+  // Tasks (server/taskRoutes.ts, docs/design/task-first.md): Postgres only, answered here, never forwarded.
+  const taskAnswer = await handleTasks(req, url, body);
+  if (taskAnswer) return taskAnswer;
   // Handoff packs (server/handoff.ts): context for another Orca server, carried by the browser. Never
   // forwarded: the packs are this database's, and the import queues to THIS side's orchestrator.
   if (p === "/api/handoffs" || p.startsWith("/api/handoffs/") || p === "/api/handoff/import") {
