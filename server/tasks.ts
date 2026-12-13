@@ -1,0 +1,248 @@
+// The task store (docs/design/task-first.md; tables: server/db.ts step 20261213-task; pure rules:
+// shared/tasks.ts). Every query goes through db.withRetry. An agent session is a `workstream` row:
+// a worker's branch, or a named agent's row under `@orca`. PR state is read from `pr_state` only
+// (prSync owns it); nothing here calls GitHub.
+import * as db from "./db";
+import * as agents from "./agents";
+import { agentBranch } from "../shared/agents";
+import { ORCHESTRATOR_REPO } from "../web/src/workstream";
+import {
+  branchPrCounts, doneRefusal, parseAgentRef, parsePrRef, parseTaskKind, parseTaskStatus, taskProblems, taskRef, taskShownState,
+  type Task, type TaskAgentLink, type TaskKind, type TaskOrigin, type TaskPrLink, type TaskStatus, type TaskView,
+} from "../shared/tasks";
+
+const user = () => db.currentUser();
+
+/** A refusal written for the model (or the page) to act on. `status` is the HTTP answer. */
+export class TaskError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+
+type Row = {
+  id: string | number; title: string; text: string; kind: TaskKind; repo: string | null; status: TaskStatus; owner_agent: string | null;
+  origin: TaskOrigin; note: string | null; report: string | null; created_at: string | number; updated_at: string | number; done_at: string | number | null;
+};
+const toTask = (r: Row): Task => ({
+  id: Number(r.id), title: r.title, text: r.text, kind: r.kind, status: r.status, origin: r.origin,
+  ...(r.repo ? { repo: r.repo } : {}), ...(r.owner_agent ? { owner: r.owner_agent } : {}),
+  ...(r.note ? { note: r.note } : {}), ...(r.report ? { report: r.report } : {}),
+  createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), ...(r.done_at !== null ? { doneAt: Number(r.done_at) } : {}),
+});
+
+/** Add the agents, the PRs and the shown state to tasks, in three queries for the whole list. */
+async function views(tasks: Task[]): Promise<TaskView[]> {
+  if (!tasks.length) return [];
+  const ids = tasks.map((t) => t.id);
+  const { agentRows, linkRows, branchRows } = await db.withRetry(async (sql) => ({
+    agentRows: await sql`
+      SELECT ta.task_id, ta.workstream_id, ta.linked_at, ta.linked_by, w.repo, w.branch, w.archived_at
+      FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
+      WHERE ta.task_id IN ${sql(ids)} ORDER BY ta.linked_at, ta.workstream_id` as Record<string, unknown>[],
+    linkRows: await sql`
+      SELECT tp.task_id, tp.repo, tp.number, p.state, p.title, p.url, p.branch
+      FROM task_pr tp LEFT JOIN pr_state p ON p.user_id = tp.user_id AND p.repo = tp.repo AND p.number = tp.number
+      WHERE tp.task_id IN ${sql(ids)} ORDER BY tp.linked_at, tp.number` as Record<string, unknown>[],
+    // A live agent's branch delivers too (chorca's taskBranchPrUrls). A closed agent's PRs were
+    // linked when it closed (the backfill); its branch may be reused by new work.
+    branchRows: await sql`
+      SELECT ta.task_id, p.repo, p.number, p.state, p.title, p.url, p.branch, p.merged_at, p.closed_at
+      FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
+      JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
+      WHERE ta.task_id IN ${sql(ids)} AND w.repo <> ${ORCHESTRATOR_REPO} AND w.archived_at IS NULL
+      ORDER BY p.number` as Record<string, unknown>[],
+  }));
+  const opt = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
+  return tasks.map((t) => {
+    const agentsOf: TaskAgentLink[] = agentRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
+      workstreamId: Number(r.workstream_id), repo: String(r.repo), branch: String(r.branch ?? ""), archived: r.archived_at !== null,
+      linkedAt: Number(r.linked_at), linkedBy: String(r.linked_by),
+    }));
+    const prs: TaskPrLink[] = linkRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
+      repo: String(r.repo), number: Number(r.number), via: "link" as const,
+      ...(opt(r.state) ? { state: opt(r.state) } : {}), ...(opt(r.title) ? { title: opt(r.title) } : {}),
+      ...(opt(r.url) ? { url: opt(r.url) } : {}), ...(opt(r.branch) ? { branch: opt(r.branch) } : {}),
+    }));
+    for (const r of branchRows.filter((x) => Number(x.task_id) === t.id)) {
+      if (prs.some((p) => p.repo === r.repo && p.number === Number(r.number))) continue;
+      const pr = { state: String(r.state), ...(r.merged_at !== null ? { mergedAt: Number(r.merged_at) } : {}), ...(r.closed_at !== null ? { closedAt: Number(r.closed_at) } : {}) };
+      if (!branchPrCounts(pr, t.createdAt)) continue;
+      prs.push({ repo: String(r.repo), number: Number(r.number), state: String(r.state), title: String(r.title ?? ""), url: String(r.url ?? ""), branch: String(r.branch), via: "branch" });
+    }
+    return { ...t, agents: agentsOf, prs, shown: taskShownState(t, prs) };
+  });
+}
+
+/** One task with its links, or undefined. */
+export async function get(id: number): Promise<TaskView | undefined> {
+  const rows = await db.withRetry((sql) => sql`SELECT * FROM task WHERE user_id = ${user()} AND id = ${id}` as Promise<Row[]>);
+  return rows.length ? (await views([toTask(rows[0]!)]))[0] : undefined;
+}
+async function must(id: number): Promise<TaskView> {
+  const t = await get(id);
+  if (!t) throw new TaskError(`no task ${taskRef(id)}`, 404);
+  return t;
+}
+
+export type ListFilter = { all?: boolean; status?: TaskStatus; kind?: TaskKind; repo?: string; owner?: string; limit?: number };
+
+/** Tasks, newest change first. Open ones (stored status not done) unless `all` or a `status`. */
+export async function list(f: ListFilter = {}): Promise<TaskView[]> {
+  const rows = await db.withRetry((sql) => sql`
+    SELECT * FROM task WHERE user_id = ${user()}
+      AND (${f.status ?? null}::text IS NULL OR status = ${f.status ?? null})
+      AND (${f.status ?? null}::text IS NOT NULL OR ${!!f.all}::boolean OR status <> 'done')
+      AND (${f.kind ?? null}::text IS NULL OR kind = ${f.kind ?? null})
+      AND (${f.repo ?? null}::text IS NULL OR repo = ${f.repo ?? null})
+      AND (${f.owner ?? null}::text IS NULL OR owner_agent = ${f.owner ?? null})
+    ORDER BY updated_at DESC, id DESC LIMIT ${f.limit ?? 200}` as Promise<Row[]>);
+  return views(rows.map(toTask));
+}
+
+export type NewTask = { title: string; text?: string; kind?: unknown; repo?: string; owner?: string; status?: unknown; origin?: TaskOrigin };
+
+/** Make a task. Pending unless a status is given. */
+export async function create(input: NewTask, now = Date.now()): Promise<TaskView> {
+  const problems = taskProblems({ title: input.title, kind: input.kind, status: input.status }, { needTitle: true });
+  if (problems.length) throw new TaskError(problems.join("; "));
+  const status = input.status === undefined ? "pending" : parseTaskStatus(input.status)!;
+  if (status === "done") throw new TaskError("a new task cannot be done: make it, then run orca task done");
+  if (input.owner) await mustBeAgent(input.owner);
+  const kind = input.kind === undefined ? "code" : parseTaskKind(input.kind)!;
+  const [row] = await db.withRetry((sql) => sql`
+    INSERT INTO task (user_id, title, text, kind, repo, status, owner_agent, origin, created_at, updated_at)
+    VALUES (${user()}, ${input.title.trim()}, ${input.text?.trim() ?? ""}, ${kind}, ${input.repo || null}, ${status}, ${input.owner || null},
+      ${input.origin ?? "user"}, ${now}, ${now})
+    RETURNING *` as Promise<Row[]>);
+  return (await views([toTask(row!)]))[0]!;
+}
+
+export type TaskPatch = { title?: string; text?: string; kind?: unknown; repo?: string | null; owner?: string | null; status?: unknown; note?: string; report?: string; noPr?: boolean };
+
+/** Change a task. A move to done needs a delivery record (`doneRefusal`); a move away clears done_at. */
+export async function update(id: number, patch: TaskPatch, now = Date.now()): Promise<TaskView> {
+  const problems = taskProblems({ ...(patch.title !== undefined ? { title: patch.title } : {}), kind: patch.kind, status: patch.status });
+  if (patch.title !== undefined && !patch.title.trim()) problems.unshift("--title cannot be empty");
+  if (problems.length) throw new TaskError(problems.join("; "));
+  const t = await must(id);
+  const status = patch.status === undefined ? t.status : parseTaskStatus(patch.status)!;
+  const report = patch.report !== undefined ? patch.report.trim() : t.report;
+  if (status === "done" && t.status !== "done") {
+    const refusal = doneRefusal({ prs: t.prs.length, report, noPr: patch.noPr });
+    if (refusal) throw new TaskError(refusal);
+  }
+  if (patch.owner) await mustBeAgent(patch.owner);
+  const kind = patch.kind === undefined ? t.kind : parseTaskKind(patch.kind)!;
+  const doneAt = status === "done" ? (t.doneAt ?? now) : null;
+  await db.withRetry((sql) => sql`
+    UPDATE task SET
+      title = ${patch.title?.trim() ?? t.title}, text = ${patch.text !== undefined ? patch.text.trim() : t.text}, kind = ${kind},
+      repo = ${patch.repo !== undefined ? patch.repo || null : t.repo ?? null},
+      owner_agent = ${patch.owner !== undefined ? patch.owner || null : t.owner ?? null},
+      status = ${status}, note = ${patch.note !== undefined ? patch.note.trim() || null : t.note ?? null}, report = ${report || null},
+      done_at = ${doneAt}, updated_at = ${now}
+    WHERE user_id = ${user()} AND id = ${id}`);
+  return must(id);
+}
+
+/** Pending tasks move to in progress: an agent started on them. Done ones stay done. */
+export async function markStarted(ids: number[], now = Date.now()): Promise<void> {
+  if (!ids.length) return;
+  await db.withRetry((sql) => sql`
+    UPDATE task SET status = 'in_progress', updated_at = ${now} WHERE user_id = ${user()} AND id IN ${sql(ids)} AND status = 'pending'`);
+}
+
+/** Throw unless every id names a task. Before a spawn or a send, so a typo stops nothing half done. */
+export async function mustExist(ids: number[]): Promise<void> {
+  if (!ids.length) return;
+  const rows = await db.withRetry((sql) => sql`SELECT id FROM task WHERE user_id = ${user()} AND id IN ${sql(ids)}` as Promise<{ id: string | number }[]>);
+  const found = new Set(rows.map((r) => Number(r.id)));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) throw new TaskError(`no task ${missing.map(taskRef).join(", ")} (orca task list)`, 404);
+}
+
+async function mustBeAgent(name: string): Promise<void> {
+  if (!(await agents.get(name))) throw new TaskError(`"${name}" is not a named agent (orca agent list)`);
+}
+
+/** The workstream row of an agent ref: a named agent's row, else the live row of `<repo>/<branch>`,
+ *  else its newest closed one. Never makes a row for a typo. */
+export async function resolveAgent(ref: string): Promise<{ workstreamId: number; repo: string; branch: string }> {
+  const a = parseAgentRef(ref);
+  if (!a) throw new TaskError(`--agent must be a named agent (chief) or <repo>/<branch> (got "${ref}")`);
+  if ("name" in a) {
+    const def = await agents.get(a.name);
+    if (!def) throw new TaskError(`"${a.name}" is not a named agent (orca agent list); a worker is <repo>/<branch>`);
+    const branch = agentBranch(def.name);
+    return { workstreamId: await db.workstreamId(ORCHESTRATOR_REPO, branch), repo: ORCHESTRATOR_REPO, branch };
+  }
+  const rows = await db.withRetry((sql) => sql`
+    SELECT id FROM workstream WHERE user_id = ${user()} AND repo = ${a.repo} AND branch = ${a.branch}
+    ORDER BY (archived_at IS NULL) DESC, created_at DESC LIMIT 1` as Promise<{ id: string | number }[]>);
+  if (!rows.length) throw new TaskError(`no agent session ${a.repo}/${a.branch} (orca board lists them)`, 404);
+  return { workstreamId: Number(rows[0]!.id), ...a };
+}
+
+export type LinkInput = { agents?: string[]; prs?: string[]; remove?: boolean; by: string; defaultRepo?: string };
+
+/** Link (or unlink) agents and PRs to a task. With both, each agent links to each PR too (agent_pr):
+ *  one PR may belong to many agents, one agent may have many PRs. */
+export async function link(id: number, input: LinkInput, now = Date.now()): Promise<TaskView> {
+  await must(id);
+  const prs = (input.prs ?? []).map((p) => {
+    const ref = parsePrRef(p, input.defaultRepo);
+    if (!ref) throw new TaskError(`--pr must be <repo>#<number> (got "${p}")`);
+    return ref;
+  });
+  const sessions = await Promise.all((input.agents ?? []).map(resolveAgent));
+  if (!prs.length && !sessions.length) throw new TaskError("name what to link: --agent <name or repo/branch> and/or --pr <repo>#<n>");
+  await db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
+    for (const s of sessions) {
+      if (input.remove) await tx`DELETE FROM task_agent WHERE task_id = ${id} AND workstream_id = ${s.workstreamId}`;
+      else await tx`INSERT INTO task_agent (user_id, task_id, workstream_id, linked_at, linked_by) VALUES (${user()}, ${id}, ${s.workstreamId}, ${now}, ${input.by}) ON CONFLICT DO NOTHING`;
+    }
+    for (const p of prs) {
+      if (input.remove) await tx`DELETE FROM task_pr WHERE task_id = ${id} AND repo = ${p.repo} AND number = ${p.number}`;
+      else await tx`INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by) VALUES (${user()}, ${id}, ${p.repo}, ${p.number}, ${now}, ${input.by}) ON CONFLICT DO NOTHING`;
+      for (const s of sessions) {
+        if (input.remove) await tx`DELETE FROM agent_pr WHERE workstream_id = ${s.workstreamId} AND repo = ${p.repo} AND number = ${p.number}`;
+        else await tx`INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by) VALUES (${user()}, ${s.workstreamId}, ${p.repo}, ${p.number}, ${now}, ${input.by}) ON CONFLICT DO NOTHING`;
+      }
+    }
+    await tx`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id = ${id}`;
+  }));
+  return must(id);
+}
+
+/** Link a workstream to tasks (spawn and send). Makes the live row if it is not there yet. */
+export async function linkWorkstream(ids: number[], repo: string, branch: string, by: string, now = Date.now()): Promise<void> {
+  if (!ids.length) return;
+  const ws = await db.workstreamId(repo, branch);
+  await db.withRetry(async (sql) => {
+    for (const id of ids) await sql`INSERT INTO task_agent (user_id, task_id, workstream_id, linked_at, linked_by) VALUES (${user()}, ${id}, ${ws}, ${now}, ${by}) ON CONFLICT DO NOTHING`;
+    await sql`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id IN ${sql(ids)}`;
+  });
+  await markStarted(ids, now);
+}
+
+/** An agent session's tasks and PRs: its agent_pr rows plus the PRs of its own branch. */
+export async function forAgent(repo: string, branch: string): Promise<{ tasks: TaskView[]; prs: { repo: string; number: number; state: string; title: string; via: "link" | "branch" }[] }> {
+  const { taskRows, prRows } = await db.withRetry(async (sql) => {
+    const ws = await sql`SELECT id FROM workstream WHERE user_id = ${user()} AND repo = ${repo} AND branch = ${branch} ORDER BY (archived_at IS NULL) DESC, created_at DESC LIMIT 1` as { id: string | number }[];
+    const wsId = ws.length ? Number(ws[0]!.id) : -1;
+    return {
+      taskRows: await sql`SELECT t.* FROM task t JOIN task_agent ta ON ta.task_id = t.id WHERE ta.workstream_id = ${wsId} ORDER BY t.updated_at DESC` as Row[],
+      prRows: await sql`
+        SELECT a.repo, a.number, COALESCE(p.state, '') AS state, COALESCE(p.title, '') AS title, 'link' AS via
+        FROM agent_pr a LEFT JOIN pr_state p ON p.user_id = a.user_id AND p.repo = a.repo AND p.number = a.number WHERE a.workstream_id = ${wsId}
+        UNION
+        SELECT p.repo, p.number, p.state, p.title, 'branch' AS via FROM pr_state p
+        WHERE p.user_id = ${user()} AND p.repo = ${repo} AND p.branch = ${branch} AND p.repo <> ${ORCHESTRATOR_REPO}` as Record<string, unknown>[],
+    };
+  });
+  const prs = new Map<string, { repo: string; number: number; state: string; title: string; via: "link" | "branch" }>();
+  for (const r of prRows) {
+    const key = `${r.repo}#${r.number}`;
+    if (!prs.has(key) || r.via === "link") prs.set(key, { repo: String(r.repo), number: Number(r.number), state: String(r.state), title: String(r.title), via: r.via === "link" ? "link" : "branch" });
+  }
+  return { tasks: await views(taskRows.map(toTask)), prs: [...prs.values()].sort((a, b) => a.number - b.number) };
+}

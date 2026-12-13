@@ -34,6 +34,9 @@ import * as secrets from "./secrets";
 import * as memory from "./memory";
 import * as scheduledWake from "./scheduledWake";
 import * as agents from "./agents";
+import * as tasks from "./tasks";
+import { taskTool } from "./taskTool";
+import { taskIds, taskRef } from "../shared/tasks";
 import { selfServer } from "./servers";
 import { stateDir } from "./state";
 import { API_PORT } from "./ports";
@@ -863,6 +866,23 @@ async function wakeOrigin(b: Blob, agent: string): Promise<TurnOrigin | undefine
   return turnOrigin({ runId: h.runId, messages: h.messages, ids: h.ids ?? [], agent });
 }
 
+/** `orca spawn`'s tasks: link the new worker to each `--task`, or make one task for it. The worker
+ *  runs already, so a failed task write never fails the spawn: the answer says so instead. */
+async function linkSpawnTasks(ids: number[], w: { repo: string; branch: string; title: string; objective: string; agent: string }): Promise<string> {
+  const by = `agent:${w.agent}`;
+  try {
+    if (ids.length) {
+      await tasks.linkWorkstream(ids, w.repo, w.branch, by);
+      return ` Linked to ${ids.map(taskRef).join(", ")}.`;
+    }
+    const t = await tasks.create({ title: w.title || w.branch, text: w.objective, kind: "code", repo: w.repo, owner: w.agent, status: "in_progress", origin: "agent" });
+    await tasks.linkWorkstream([t.id], w.repo, w.branch, by);
+    return ` New task ${taskRef(t.id)}.`;
+  } catch (e) {
+    return ` No task link (${db.errorText(e)}).`;
+  }
+}
+
 /** What `orca send` / `orca address` print when their message replaced the agent's own queued one. */
 const replacedText = (id: number): string =>
   `Replaced #${id}: your earlier queued message is retired, and this one takes its place in the queue.`;
@@ -1064,12 +1084,19 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       // `--secret <name>[=VAR]` (repeatable): the value in this run's env only, checked before the launch.
       const secretEnv = secrets.secretSpecs(args.secret);
       const given = secretEnv.length ? ` Its env has ${(await secrets.checkSpecs(secretEnv)).join(", ")}.` : "";
+      // `--task <id>` (repeatable): the tasks the worker works on, checked before the launch. None: a
+      // new task for it, made after the spawn so a refused spawn leaves no task behind.
+      const taskList = taskIds(args.task);
+      await tasks.mustExist(taskList);
+      let ws: { branch: string; title: string };
       if (on !== db.instanceName()) {
-        const ws = await viaInstance(cfg, on, "/api/workstreams/spawn", { repo: repo.name, prompt, title, model: args.model, ...restricted, origin: await wakeOrigin(b, ag.name), ...(secretEnv.length ? { secrets: secretEnv } : {}) });
-        return `Spawned ${repo.name}/${ws.branch} "${ws.title}" on ${on}.${given} End your turn; you are woken when it finishes.`;
+        const r = await viaInstance(cfg, on, "/api/workstreams/spawn", { repo: repo.name, prompt, title, model: args.model, ...restricted, origin: await wakeOrigin(b, ag.name), ...(secretEnv.length ? { secrets: secretEnv } : {}) });
+        ws = { branch: String(r.branch), title: String(r.title) };
+      } else {
+        ws = await verbs.createWorkstream(cfg, repo, { prompt, title, model: String(args.model), fields: { orchestrated: true, ...restricted }, origin: await wakeOrigin(b, ag.name), ...(secretEnv.length ? { secrets: secretEnv } : {}) });
       }
-      const ws = await verbs.createWorkstream(cfg, repo, { prompt, title, model: String(args.model), fields: { orchestrated: true, ...restricted }, origin: await wakeOrigin(b, ag.name), ...(secretEnv.length ? { secrets: secretEnv } : {}) });
-      return `Spawned ${repo.name}/${ws.branch} "${ws.title}"${cfg.instances ? ` on ${on}` : ""}.${given} End your turn; you are woken when it finishes.`;
+      const linked = await linkSpawnTasks(taskList, { repo: repo.name, branch: ws.branch, title: ws.title, objective: brief.objective ?? "", agent: ag.name });
+      return `Spawned ${repo.name}/${ws.branch} "${ws.title}"${on !== db.instanceName() || cfg.instances ? ` on ${on}` : ""}.${given}${linked} End your turn; you are woken when it finishes.`;
     }
     case "send": {
       const repo = repoNamed(cfg, args.repo);
@@ -1081,6 +1108,8 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       const text = withAttachments(typed, await attachArgs(args));
       const secretEnv = secrets.secretSpecs(args.secret);
       const given = secretEnv.length ? ` Its env has ${(await secrets.checkSpecs(secretEnv)).join(", ")} for that run.` : "";
+      const taskList = taskIds(args.task);
+      await tasks.mustExist(taskList);
       // A new pin is read by followUp, so the move happens on this message (the ladder decides
       // resume vs handoff from the pinned provider as it does for the card's own picker).
       if (typeof args.model === "string") {
@@ -1102,9 +1131,14 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
         ? (await viaInstance(cfg, home, "/api/workstreams/followup", { repo: repo.name, branch, instruction: text, origin: await wakeOrigin(b, ag.name), prNumber, sender: me, ...(secretEnv.length ? { secrets: secretEnv } : {}) }) as { status: string; queuedId?: number; replacedId?: number })
         : await verbs.followUp(cfg, repo, branch, { instruction: text, origin: await wakeOrigin(b, ag.name), prNumber, sender: me, ...(secretEnv.length ? { secrets: secretEnv } : {}) });
       await db.patchEnrichment(repo.name, branch, { orchestrated: true }); // now yours to hear back from
-      const sent = status === "queued"
+      // `--task <id>` (repeatable): the workstream now works on these tasks too. The message went; a
+      // failed link only says so.
+      const linked = taskList.length
+        ? await tasks.linkWorkstream(taskList, repo.name, branch, `agent:${ag.name}`).then(() => ` Linked to ${taskList.map(taskRef).join(", ")}.`, (e: Error) => ` Not linked to ${taskList.map(taskRef).join(", ")}: ${e.message}.`)
+        : "";
+      const sent = (status === "queued"
         ? `Queued as message #${queuedId ?? "?"} behind the run in flight; it is sent when that finishes.${given} To correct it before then: send again with the whole message.`
-        : `Sent to ${repo.name}/${branch}.${given} End your turn; you are woken when it finishes.`;
+        : `Sent to ${repo.name}/${branch}.${given} End your turn; you are woken when it finishes.`) + linked;
       if (replacedId) return `${replacedText(replacedId)} ${sent}`;
       if (!replace) return sent;
       return `Nothing of yours was still queued on ${repo.name}/${branch} (it was sent already, or there was none), so this went as a normal message. ${sent}`;
@@ -1350,8 +1384,9 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       return memory.memoryTool(ag.name, words, args, () => memoryActor(ag.name, b));
     }
     case "ask": return askVerb(cfg, ag, b, words, args);
+    case "task": return taskTool(cfg, ag.name, words, args);
     case "agent": return agentVerb(cfg, ag, words, args);
-    default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, ask, agent, handoff, cloudflare, slack, gmail, granola`);
+    default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, task, ask, agent, handoff, cloudflare, slack, gmail, granola`);
   }
 }
 
