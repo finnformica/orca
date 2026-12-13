@@ -1178,6 +1178,15 @@ subagents; Orca does not model that). `server/orchestrator.ts` is all of it.
   (its queue dropped) and the client reopens it. The ETag cache has a size bound. `agent.pruneRuns`
   drops finished runs of worktrees that are gone. `scripts/memory-harness.ts` measures it
   (`tests/bridgeMemory.test.ts`).
+- **Yield on a user message** (`shared/yield.ts`, `bin/orca-yield-hook`, `POST /api/agent/yield`;
+  chorca's tool-boundary guard). Every Claude launch gets a PreToolUse + PostToolUse hook; when a
+  message from the USER (`isHumanQueued`: no agent/Orca sender, no origin, no autofix marker, no
+  outside grant) waits in the run's queue, it answers `continue: false` (+ a PreToolUse deny), the
+  run ends as `stopped` with `RunFinished.yielded` (no notification, no worker report: the queued
+  message continues the branch), and the next run resumes the session with that message. User
+  messages go first: a worker's dispatch claims past automated rows and puts them back
+  (`agent.claimNext`, no db.ts change); the orchestrator's drain wakes the user's grant group first.
+  `yieldOnHumanMessage: false` turns it off. Claude only.
 - **A queued message is never lost and never skipped.** The queued launch (`verbs.launchQueued`)
   takes the handover ladder like a typed follow-up (it once started a NEW session each time). A
   failed launch puts its message back (`db.releaseQueuedMessage`). A send on an idle worktree with

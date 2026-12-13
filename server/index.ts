@@ -961,6 +961,13 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (req.method === "GET" && p === "/api/heavy") {
     return json(heavyView(cfg));
   }
+  // The yield hook of every Claude run (bin/orca-yield-hook, shared/yield.ts): does a user message
+  // wait for this run? Never forwarded: the run is on THIS bridge (the hook calls loopback). The
+  // answer is the hook's output; `{}` lets the tool go ahead. `yieldOnHumanMessage: false` turns it off.
+  if (req.method === "POST" && p === "/api/agent/yield") {
+    if (cfg.yieldOnHumanMessage === false || typeof body.runId !== "string" || !body.runId) return json({ hook: {} });
+    return json({ hook: await agent.yieldCheck(body.runId, typeof body.event === "string" ? body.event : "PreToolUse") });
+  }
   if (p.startsWith("/api/orchestrator") && cfg.orchestratorOn && cfg.orchestratorOn !== db.instanceName()) {
     // ONE instance hosts the orchestrator (orchestratorOn); everything about it goes there.
     const base = cfg.instances?.[cfg.orchestratorOn];
