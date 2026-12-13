@@ -31,6 +31,7 @@ import { AgentPill } from "@/components/AgentPill";
 import { Markdown } from "@/components/Markdown";
 import { CiChip } from "./PrPanels";
 import { AgentSignals, PrSignals } from "./AgentParts";
+import { TaskDecisions } from "./TaskDecisions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -359,6 +360,7 @@ export function TaskPage({ id }: { id: number }) {
           </VCard>
         </div>
       </div>
+      <TaskDecisions taskId={t.id} />
       {finishing && <DoneDialog t={t} onClose={() => setFinishing(false)}
         onDone={async (body) => { if (await act("Mark done", () => api.updateTask(t.id, { status: "done", ...body }))) setFinishing(false); }} />}
     </div>

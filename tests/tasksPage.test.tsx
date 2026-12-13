@@ -346,6 +346,34 @@ describe("a task's page", () => {
     await waitFor(() => one("task-note")?.textContent?.includes("Fixed on Safari."));
   });
 
+  test("the Decisions card draws the tree; Choose this instead asks once, then sends the choice; a void decision is marked", async () => {
+    seed();
+    apiFake.decisionsData.set(1, [
+      { uid: "d1", question: "Cache?", options: ["LRU", "LFU"], chosen: "LRU", why: "Simple.", createdAt: 1, agent: { repo: "r", branch: "feat-ci" } },
+      { uid: "d2", question: "Size?", options: ["100", "1000"], chosen: "1000", under: { uid: "d1", option: "LRU" }, createdAt: 2 },
+    ]);
+    await open("/tasks/1");
+    const card = await waitFor(() => one("task-decisions"));
+    expect(one("decisions-count", card)!.textContent).toBe("2 decisions stand");
+    expect(one("option-why", card)!.textContent).toBe("Why: Simple.");
+    const lfu = card.querySelector('[data-decision="d1"] > div > [data-option="LFU"]') as HTMLElement;
+    await click(lfu.querySelector('button[aria-label="Choose instead: LFU"]') as HTMLElement);
+    expect(apiFake.decisionCalls).toEqual([]); // asks first
+    const confirm = [...lfu.querySelectorAll("button")].find((b) => b.textContent === "Confirm")!;
+    await click(confirm);
+    expect(apiFake.decisionCalls).toEqual([[1, "d1", "LFU"]]);
+    await waitFor(() => one("decisions-sent")?.textContent === "Sent to r/feat-ci.");
+    expect(one("decisions-count")!.textContent).toBe("1 decision stands · 1 yours · 1 void");
+    expect((document.querySelector('[data-decision="d2"]') as HTMLElement).dataset.live).toBe("false");
+  });
+
+  test("a task with no decision shows no Decisions card", async () => {
+    seed();
+    await open("/tasks/2");
+    await waitFor(() => one("task-heading")?.textContent?.includes("Read the logs"));
+    expect(one("task-decisions")).toBeUndefined();
+  });
+
   test("an unknown task says so", async () => {
     await open("/tasks/99");
     expect((await waitFor(() => one("task-missing")))!.textContent).toContain("no task t99");

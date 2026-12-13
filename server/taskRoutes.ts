@@ -1,6 +1,7 @@
 // The tasks API (docs/design/task-first.md §10). Postgres only, so any instance answers; never
 // forwarded. A change here is the user's (`linked_by` = "user"); agents use `orca task`.
 import * as tasks from "./tasks";
+import * as decisions from "./decisions";
 import { parseTaskId, parseTaskKind, parseTaskStatus } from "../shared/tasks";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -37,6 +38,15 @@ export async function handleTasks(req: Request, url: URL, body: Record<string, u
         ...(body.status !== undefined ? { status: body.status } : {}), origin: "user",
       });
       return json({ task: t });
+    }
+    // A task's decisions (POC, server/decisions.ts): the list, and the user's choice on one.
+    const dm = p.match(/^\/api\/tasks\/([^/]+)\/decisions(?:\/(d\d+)\/choose)?$/);
+    if (dm) {
+      const taskId = parseTaskId(dm[1]);
+      if (taskId === undefined) return json({ error: "not found" }, 404);
+      if (req.method === "GET" && !dm[2]) return json({ decisions: await decisions.list(taskId) });
+      if (req.method === "POST" && dm[2]) return json(await decisions.choose(taskId, dm[2], str(body.option) ?? ""));
+      return json({ error: "method not allowed" }, 405);
     }
     const m = p.match(/^\/api\/tasks\/([^/]+)(\/link)?$/);
     const id = m ? parseTaskId(m[1]) : undefined;

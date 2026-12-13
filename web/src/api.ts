@@ -12,6 +12,7 @@ import type { ScheduledWake } from "../../server/scheduledWake";
 import type { CoreSelection, Memory, MemoryRevision, ReflectionPass } from "../../shared/memory";
 import type { AgentDef, AgentTools } from "../../shared/agents";
 import type { TaskKind, TaskView } from "../../shared/tasks";
+import type { TaskDecision } from "../../shared/taskDecisions";
 import { rememberAgentNames } from "../../shared/rooms";
 import type { AgentOutcome, AgentProvider, AgentStep, AgentTurn, TurnCheck } from "../../shared/agent";
 import type { Notification } from "../../shared/notifications";
@@ -227,6 +228,9 @@ export const api = {
   updateTask: (id: number, body: { status?: "pending" | "in_progress" | "done"; note?: string; report?: string; noPr?: boolean; title?: string; text?: string; kind?: TaskKind; repo?: string | null }): Promise<{ task: TaskView }> =>
     post(`/api/tasks/${id}`, body),
   linkTask: (id: number, body: { agents?: string[]; prs?: string[]; remove?: boolean }): Promise<{ task: TaskView }> => post(`/api/tasks/${id}/link`, body),
+  taskDecisions: (id: number): Promise<{ decisions: TaskDecision[] }> => get(`/api/tasks/${id}/decisions`).then(res),
+  chooseDecision: (id: number, uid: string, option: string): Promise<{ decisions: TaskDecision[]; sent: string }> =>
+    post(`/api/tasks/${id}/decisions/${encodeURIComponent(uid)}/choose`, { option }),
   handoffs: (): Promise<{ self: string; packs: PackView[] }> => get("/api/handoffs").then(res),
   /** One pack; null once it is deleted (404). */
   handoffPack: (id: string): Promise<{ self: string; pack: PackView } | null> => get(`/api/handoffs/${encodeURIComponent(id)}`).then((r) => (r.status === 404 ? null : res(r))),
