@@ -12,8 +12,13 @@ export type TaskOrigin = "user" | "agent" | "backfill";
 /** What the UI and the board show: the stored status, corrected by the PRs (`taskShownState`). */
 export type TaskShownState = "pending" | "in progress" | "awaiting delivery" | "checking delivery" | "done" | "closed without delivery";
 
-/** One agent session linked to a task: a worker's branch, or a named agent's row under `@orca`. */
-export type TaskAgentLink = { workstreamId: number; repo: string; branch: string; archived: boolean; linkedAt: number; linkedBy: string };
+/** One agent session linked to a task: a worker's branch, a named agent's row under `@orca`, or an
+ *  errand under `@errand` (shared/errands.ts). `chat` is its conversation (`taskAgentChat`). */
+export type TaskAgentLink = { workstreamId: number; repo: string; branch: string; archived: boolean; linkedAt: number; linkedBy: string; chat?: string };
+
+/** The API path of an agent session's conversation: the same `/api/turns` every chat reads. */
+export const taskAgentChat = (a: Pick<TaskAgentLink, "repo" | "branch">): string =>
+  `/api/turns?repo=${encodeURIComponent(a.repo)}&branch=${encodeURIComponent(a.branch)}`;
 /** One PR linked to a task. `state` is pr_state's (OPEN, MERGED, CLOSED), undefined when Orca has no
  *  row for it yet. `via`: an explicit task_pr link, or the branch of a linked agent. */
 export type TaskPrLink = { repo: string; number: number; state?: string; title?: string; url?: string; branch?: string; via: "link" | "branch" };
@@ -113,7 +118,7 @@ export function taskProblems(f: { title?: unknown; kind?: unknown; status?: unkn
   return out;
 }
 
-const agentText = (a: TaskAgentLink): string => (a.repo === "@orca" ? `agent ${a.branch === "orchestrator" ? "chief" : a.branch}` : `${a.repo}/${a.branch}`) + (a.archived ? " (closed)" : "");
+const agentText = (a: TaskAgentLink): string => (a.repo === "@orca" ? `agent ${a.branch === "orchestrator" ? "chief" : a.branch}` : a.repo === "@errand" ? `errand ${a.branch}` : `${a.repo}/${a.branch}`) + (a.archived ? " (closed)" : "");
 const prText = (p: TaskPrLink): string => `${p.repo}#${p.number} (${p.state ? p.state.toLowerCase() : "not synced"})`;
 
 /** One line of `orca task list`. */

@@ -110,8 +110,46 @@ delivery record".
 | `ops` | A report | No | No |
 
 A task with no repo has no workstream of its own. A named agent works on it in its own session, or
-(phase 3) an errand session does. The link is `task_agent` to that agent's session row. So a
+an errand session does (phase 3, below). The link is `task_agent` to that agent's session row. So a
 research task is visible and has a chat, but makes no branch.
+
+### Errands (phase 3, built)
+
+An errand is an agent session for ONE task with no repo, branch or PR. Code: `shared/errands.ts`
+(pure), `server/errands.ts` (start, follow up, queued launch).
+
+- **The row.** A `workstream` row under the reserved repo `@errand`, branch `t<id>`. This copies the
+  named agents' rows under `@orca`, so there is no schema change. One errand per task.
+- **The directory.** `<state dir>/errands/t<id>` (default `~/.orca/errands/t<id>`). It is not a git
+  repo. It is out of every worktree.
+- **The launch.** `agent.runAgent`, as for a worker: the same MCP lockdown (`--strict-mcp-config`),
+  yield hook, cgroup scope and secret masking. The permission mode is the orchestrator's access
+  (`orchestratorShell`), or `scoped` for an errand that an outside grant started or steered. There is
+  no check gate, because an errand makes no commit.
+- **The report.** The run-finished hook reports it to the chief like a worker report
+  (`[worker finished] @errand/t<id> …`). It does not open a PR and does not read unpushed commits.
+- **Not touched.** The merge queue, upkeep, cleanup, autoPr and the PR sync read only configured
+  repos. `@errand` is never one of them.
+- **Where it runs.** On the instance that started it (`errandInstance` on its enrichment), which is
+  the orchestrator's instance. Its chat routes forward there (`orchestratorOn`).
+
+Verbs:
+
+| Verb | Does |
+|---|---|
+| `orca spawn --task <id> --title … --model <id> --objective … --output … --boundaries …` (no `--repo`) | Start the task's errand. |
+| `orca spawn --kind research\|review\|deploy\|ops …` (no `--repo`, no `--task`) | Make the task (owner: the caller), then start its errand. |
+| `orca spawn --errand …` | The same, with `--repo` ignored. |
+| `orca send --task <id> "<message>"` (no `--repo`) | Resume the errand's conversation, or queue behind its run. |
+| `orca queue --task <id>` | The errand's undispatched messages. |
+| `orca task assign <id> --new [--model <id>] [--to <agent>]` | Start an errand with a brief made from the task's text. |
+
+A code task gets no errand: its work needs a repo. A done task gets no errand. With no `--repo`,
+no `--task` and no `--kind`, `spawn` refuses as before. An outside grant may not start an errand
+(`spawn` and `send` with no repo are outside every repo grant).
+
+The task API gives each agent link a `chat` path (`/api/turns?repo=…&branch=…`). `orca board` lists
+live errands as `@errand/t<id>`.
 
 ## 7. The owner agent and the routing rule
 
@@ -194,8 +232,11 @@ An agent is a named agent (`chief`) or a workstream (`<repo>/<branch>`).
 2. **Tasks page and routing suggestion.** A `/tasks` page (the task list, the shown state, links
    to each agent chat and PR). The board text and the wake prompt list open tasks. Orca suggests an
    agent for a task by the rule in section 7. Every new workstream from the board gets a task.
-3. **Errands.** A session with no repo and no PR (`orca spawn --errand`), for research, deploy and
-   ops tasks. Its report attaches to the task.
+3. **Errands** (built, see §6). A session with no repo and no PR (`orca spawn` with no `--repo`,
+   `orca task assign <id> --new`), for research, review, deploy and ops tasks. Its report goes to the
+   chief like a worker report. Left: the report is not yet stored on the task by itself (the chief
+   runs `orca task done --report`), the browser's chat composer cannot send to an errand, and `orca
+   archive` does not close one.
 4. **Chief dispatch-only.** The Chief of Staff reads tasks, hands them out and ends its turn.
    `REQUESTS.md` moves into tasks. Task-to-task links (`depends-on`, `related`, `supersedes`).
    Tasks from user messages (§13) is the first part.
@@ -226,6 +267,8 @@ what i've said (ideally using my message as a reference / context)".
   wake's.
 - **`--source none`** or **`--no-source`** turns it off.
 - `spawn --task <id>` links existing tasks and does not change their source.
+- An errand spawn (`orca spawn` with no `--repo`, phase 3) follows the same rules. `orca task assign
+  <id> --new` gives the errand the user's words of the task's source.
 
 **Storage: no schema change.** The reference is one hidden marker line at the end of `task.text`:
 `<!-- orca:source {"m":[12],"run":"<run id>","agent":"chief"} -->`. The store strips it on read
