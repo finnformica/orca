@@ -10,6 +10,7 @@ import { getDefaultStore } from "jotai";
 import { apiFake } from "./apiFake";
 import * as store from "@/store";
 import { App } from "@/App";
+import { endTypeahead } from "@/lib/orchestratorOpen";
 import { navigate } from "@/lib/route";
 import {
   addNewOpenAtom, notificationsOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, paletteOpenAtom, quickAskOpenAtom, shortcutsHelpOpenAtom, sidebarCollapsedAtom,
@@ -179,6 +180,12 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 let root: Root | undefined;
 let container: HTMLElement | undefined;
 async function mount(path = "/") {
+  // openOrchestrator's typeahead capture (lib/orchestratorOpen.ts) is module state, not React
+  // state: it outlives an unmount and only clears itself on a REAL 1.5s timer. A prior test's O
+  // press or Ask Orca click — in this file or another — can leave it running, and its window
+  // keydown listener runs in the CAPTURE phase and calls stopPropagation() on a plain character
+  // key, so a later "c" never reaches the Shortcuts listener at all. Drop it before every mount.
+  endTypeahead();
   navigate(path);
   await act(async () => { await store.refresh(); });
   container = document.createElement("div");
@@ -189,6 +196,7 @@ afterEach(async () => {
   act(() => root?.unmount());
   container?.remove();
   root = container = undefined;
+  endTypeahead(); // don't leave a capture running for whatever file mounts <App /> next
   apiFake.reset();
   localStorage.clear();
   const s = getDefaultStore();
@@ -204,7 +212,11 @@ const press = async (target: EventTarget, key: string, init: KeyboardEventInit =
   await act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); await flush(); await flush(); });
 };
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
-const dialogOpen = (slot: string) => q<HTMLDialogElement>(`[data-slot="${slot}"]`)!.open;
+// Add New (Shell.AddNew) portals its <dialog> straight to document.body, outside the mounted
+// container another test's cleanup removes — so a dialog a prior test file left behind (closed,
+// harmless on its own) can still sit earlier in document order than this mount's. The LAST match
+// is always the one this App instance just rendered; querySelector's first match is not.
+const dialogOpen = (slot: string) => { const all = document.querySelectorAll<HTMLDialogElement>(`[data-slot="${slot}"]`); return all[all.length - 1]!.open; };
 // The side panel stays mounted once opened (reopening is instant): "closed" is its data-state.
 const panel = () => { const p = q('[data-slot="orchestrator-panel"]'); return p && p.dataset.state === "open" ? p : null; };
 const quickAsk = () => q('[data-slot="quick-ask-box"]');
