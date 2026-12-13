@@ -67,7 +67,7 @@ function useCommands(): Command[] {
     out.push({ id: `action:${id}`, group: "Actions", label, shortcut, keywords, run });
   action("new", "New agent", () => setAddNew(true), "new", "add draft create");
   action("orchestrator", "Open orchestrator", () => ask(), "orchestrator", "ask chat");
-  action("quickAsk", "Quick ask Orca", () => setQuickAsk(true), "quickAsk", "message one line");
+  action("quickAsk", "New task (Ask Orca)", () => setQuickAsk(true), "quickAsk", "quick ask, a new task for Orca");
   action("find", "Find agents", () => focusFind(collapsed, setCollapsed), "find", "search filter");
   action("notifications", "Notifications", () => setNotifications(true), "notifications", "bell inbox alerts");
   action("sidebar", collapsed ? "Expand sidebar" : "Collapse sidebar", () => setCollapsed(!collapsed), "sidebar", "toggle sidebar");

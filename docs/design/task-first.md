@@ -338,3 +338,28 @@ other PR with a board row gets `PrSignals`; with none, it keeps pr_state's word 
 task's page draws `AgentSignals` under each worker in the Agents card, and `PrSignals` in the PRs card.
 
 No new endpoint and no schema change: the views read `/api/tasks` and the board's rows.
+
+## 15. One task entry: the Ask box
+
+Finn, 2026-12-13: the Ask box goes through the task form, and the task form is only the chat box with
+attachments. The agent decides the repo and the kind, or asks.
+
+- **One entry.** The Ask box (`components/QuickAsk.tsx`) is the task entry. These open it: the Ask
+  pill, the `A` key, the palette's "New task (Ask Orca)" and the Tasks page's New task. It is the
+  shared `ChatComposer` with attachments, the `@` picker and the model controls. It has no title,
+  kind or repo field. The old field dialog on the Tasks page is gone.
+- **The phone.** The pill stays hidden below md. New task on the Tasks page opens the box, fixed
+  above the bottom bar.
+- **The flag.** A send goes to the orchestrator (or to the agents of its recipient chips) as a user
+  message that opens with the marker line `[new task]` (`NEW_TASK_MARKER`, `newTaskMessage` in
+  `workstream.ts`). The flag is text in the queued message, as `[new draft]` is. There is no schema
+  change. It is still the user's own message, so §13 makes it the task's source. `ownWords` drops
+  the marker line from the quote in a worker brief and on the Tasks page.
+- **The rule.** `TASKS_FROM_USER` tells each agent that may spawn: a `[new task]` message is ALWAYS
+  a new task. Make exactly one, by `orca task add` or `orca spawn`. Decide the repo, the kind and the
+  owner from the words and the board. When the repo or the work is not clear, ask one short
+  question first. Make the task when the user answers, with both message ids in `--source`. An
+  answer that also opens with `[new task]` belongs to that ask and makes no second task.
+- **What stays.** The top bar's "Ask Orca" button still opens the conversation panel. A message
+  there is a plain message, and §13's rule applies to it. `orca task add` stays for agents, and
+  `POST /api/tasks` stays for scripts.

@@ -6,7 +6,7 @@
 // schema change); the store strips it on read, so `text` in the API never shows it.
 import type { OriginMessage } from "./agent";
 import { integrationMessage } from "./integrations";
-import { isUserMessage, NEW_DRAFT_MARKER, ORIGIN_MISSING, withoutAttachmentList } from "../web/src/workstream";
+import { isUserMessage, NEW_DRAFT_MARKER, NEW_TASK_MARKER, ORIGIN_MISSING, withoutAttachmentList } from "../web/src/workstream";
 
 export type TaskSource = {
   /** The `queued_message` rows the user wrote in their own chat, oldest first. */
@@ -83,10 +83,10 @@ export function parseSourceFlag(args: Record<string, unknown>): { off: true } | 
   return { ids: [...new Set(ids)] };
 }
 
-/** The user's words of a joined message: no New-draft header, no attachment list. */
+/** The user's words of a joined message: no New-draft or New-task header, no attachment list. */
 export function ownWords(text: string): string {
   const t = withoutAttachmentList(text).trim();
-  return t.startsWith(NEW_DRAFT_MARKER) ? t.replace(/^[^\n]*\n*/, "").trim() : t;
+  return t.startsWith(NEW_DRAFT_MARKER) || t.startsWith(NEW_TASK_MARKER) ? t.replace(/^[^\n]*\n*/, "").trim() : t;
 }
 
 /** The messages as a quote block, one after another. */
