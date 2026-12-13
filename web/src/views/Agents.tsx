@@ -1,4 +1,5 @@
-// The Agents page — Vercel's Deployments list, adapted: one filter dropdown per family (State,
+// The Agents page: the Team (one row per standing named agent, TeamSection.tsx), then the Sessions —
+// Vercel's Deployments list, adapted: one filter dropdown per family (State,
 // Activity, Repo), each with its choices' counts and a Clear — instance and orchestrated stay
 // as the row's own column/badge rather than a pill — then one dense row per workstream with only
 // what you act on (workstream.listColumns): the title over repo · model, the
@@ -48,6 +49,7 @@ import { useTasksByAgent } from "@/lib/useTasks";
 import { agentKey } from "@/lib/taskView";
 import type { TaskView } from "../../../shared/tasks";
 import { VerifiedBadge } from "./VerifiedButton";
+import { TeamSection } from "./TeamSection";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -56,6 +58,8 @@ export function Agents() {
   return (
     <div className="space-y-5">
       <h1 className="text-heading text-2xl font-semibold tracking-tight max-md:hidden">Agents</h1>
+      <TeamSection />
+      <h2 className="text-heading text-base font-semibold">Sessions</h2>
       <AgentsList />
     </div>
   );
@@ -124,7 +128,7 @@ function AgentsList() {
   const sectionRef = useRef<HTMLElement>(null);
   const pull = usePullToRefresh(sectionRef, refresh, narrow); // a phone: pull down from the top to refresh
   return (
-    <section ref={sectionRef} aria-label="Agents" className="space-y-3">
+    <section ref={sectionRef} aria-label="Sessions" className="space-y-3">
       {narrow && pull.phase !== "idle" && (
         <div data-slot="pull-to-refresh" data-phase={pull.phase} role="status" style={{ height: pull.offset }}
           className="text-muted-foreground flex items-end justify-center gap-1.5 overflow-hidden pb-2 text-xs">

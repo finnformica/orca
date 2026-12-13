@@ -27,6 +27,12 @@ export function openOrchestrator(text = "", session = newAskSession()): void {
   s.set(orchestratorPrefillAtom, { text, session, seq: ++askSeq });
 }
 
+/** Open a named agent's chat: the orchestrator's panel (a phone: its page) on that agent's tab. */
+export function openAgentChat(name: string): void {
+  openOrchestrator();
+  getDefaultStore().set(orchestratorTabAtom, name);
+}
+
 /** How long a capture waits for the composer to claim it before giving the keys back to the page. */
 export const TYPEAHEAD_MS = 1500;
 let buffer: string[] | null = null;

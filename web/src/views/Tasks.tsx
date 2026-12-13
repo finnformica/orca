@@ -21,8 +21,8 @@ import {
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
-import { orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
-import { openOrchestrator } from "@/lib/orchestratorOpen";
+import { quickAskOpenAtom } from "@/lib/atoms";
+import { openAgentChat } from "@/lib/orchestratorOpen";
 import { notifyLocal } from "@/lib/notificationStore";
 import { navigate, useSearch } from "@/lib/route";
 import { cn } from "@/lib/utils";
@@ -50,12 +50,6 @@ const failed = (label: string, e: unknown) => {
 function applied(task: TaskView) {
   queryClient.setQueryData(["task", task.id], task);
   void queryClient.invalidateQueries({ queryKey: ["tasks"] });
-}
-
-/** Open a named agent's chat: the orchestrator's panel (a phone: its page) on that agent's tab. */
-function openAgentChat(name: string) {
-  openOrchestrator();
-  getDefaultStore().set(orchestratorTabAtom, name);
 }
 
 // ── The list ───────────────────────────────────────────────────────────────────────────────────

@@ -900,7 +900,7 @@ describe("gestures", () => {
 
   test("pull to refresh on the Agents list: the indicator follows the finger, and letting go past it refreshes", async () => {
     await mount("/agents", true);
-    const list = $('section[aria-label="Agents"]')!;
+    const list = $('section[aria-label="Sessions"]')!;
     const touch = (type: string, y?: number, target: Element = list) => {
       const e = new Event(type, { bubbles: true });
       Object.defineProperty(e, "touches", { value: y === undefined ? [] : [{ clientY: y }] });
