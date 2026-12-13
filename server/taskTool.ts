@@ -3,6 +3,7 @@
 // (shared/integrations.ts grantRefusal).
 import * as tasks from "./tasks";
 import type { OrcaConfig } from "./config";
+import { resolveSource, type WakeInfo } from "./taskSource";
 import { parseTaskId, parseTaskKind, parseTaskStatus, taskLine, taskRef, taskText, type TaskView } from "../shared/tasks";
 
 type Args = Record<string, unknown> & { _?: string[] };
@@ -10,7 +11,7 @@ type Args = Record<string, unknown> & { _?: string[] };
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const many = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined ? [] : [v]).map(String).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
 
-const SWITCHES = ["no-pr", "remove", "all"] as const;
+const SWITCHES = ["no-pr", "remove", "all", "no-source"] as const;
 
 export const TASK_USAGE = "usage: orca task add|list|show|status|done|link|assign (orca task <sub> with no id shows its flags)";
 
@@ -29,8 +30,9 @@ function repoOf(cfg: OrcaConfig, v: unknown): string | undefined {
 
 const brief = (t: TaskView): string => `${taskRef(t.id)} "${t.title}" (${t.kind}, ${t.shown}${t.owner ? `, owner ${t.owner}` : ""})`;
 
-/** Run one `orca task …`. `agent` is the caller's name, recorded as who linked. */
-export async function taskTool(cfg: OrcaConfig, agent: string, words: string[], args: Args): Promise<string> {
+/** Run one `orca task …`. `agent` is the caller's name, recorded as who linked. `wake` is the caller's
+ *  wake in flight: `add` links the task to the user message that started it (shared/taskSource.ts). */
+export async function taskTool(cfg: OrcaConfig, agent: string, words: string[], args: Args, wake?: WakeInfo): Promise<string> {
   // A switch takes the next word as its value in bin/orca (`orca task done --no-pr t3`): give the word
   // back to the words, in its place after the subcommand.
   words = [...words];
@@ -45,12 +47,14 @@ export async function taskTool(cfg: OrcaConfig, agent: string, words: string[], 
     switch (sub) {
       case "add": {
         // `--title` is required; the text may also be the words after `add`.
+        const source = await resolveSource(args, wake, agent);
         const t = await tasks.create({
           title: str(args.title) ?? "", text: str(args.text) ?? words.slice(1).join(" ").trim(),
           ...(args.kind !== undefined ? { kind: args.kind } : {}), ...(repoOf(cfg, args.repo) ? { repo: repoOf(cfg, args.repo) } : {}),
-          ...(str(args.owner) ? { owner: str(args.owner) } : {}), origin: "agent",
+          ...(str(args.owner) ? { owner: str(args.owner) } : {}), origin: "agent", ...(source ? { source } : {}),
         });
-        return `Added ${brief(t)}. Start it with orca spawn --task ${taskRef(t.id)} …, or link an agent with orca task link ${taskRef(t.id)} --agent <name or repo/branch>.`;
+        const from = t.source ? ` From the user's message ${t.source.messageIds.map((id) => `#${id}`).join(", ")}.` : "";
+        return `Added ${brief(t)}.${from} Start it with orca spawn --task ${taskRef(t.id)} …, or link an agent with orca task link ${taskRef(t.id)} --agent <name or repo/branch>.`;
       }
       case "list": {
         const status = args.status !== undefined ? parseTaskStatus(args.status) : undefined;
