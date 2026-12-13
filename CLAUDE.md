@@ -1291,6 +1291,22 @@ subagents; Orca does not model that). `server/orchestrator.ts` is all of it.
   must not both drive it at once (the run lease is per host); a worker's outcome text is model
   output fed to something that can spawn and send, which is why its authority stops there.
 
+## Tasks (`orca task`, phase 1 of task-first)
+
+Design and the phase plan: `docs/design/task-first.md`. A **task** is the unit of work; agents are
+secondary. Tables (named step `20261213-task`): `task` (status `pending` | `in_progress` | `done`,
+kind `code` | `research` | `review` | `deploy` | `ops`, `owner_agent`, `note`, `report`),
+`task_agent` (task ↔ agent session = a `workstream` row, a worker's branch or a named agent's
+`@orca` row), `task_pr` (task ↔ PR) and `agent_pr` (agent ↔ PR other than its own branch's). All
+many-to-many. The step backfilled one task per workstream outside `@orca`, linked to it and its
+branch's PRs. Store `server/tasks.ts`, rules `shared/tasks.ts`, verb `server/taskTool.ts`, API
+`server/taskRoutes.ts` (`/api/tasks`, Postgres only, never forwarded). The **shown state**
+(`taskShownState`) comes from `pr_state`: a report, or a merged PR with none open, is done; a done
+task with an open PR is "awaiting delivery". `orca task done` needs a delivery record (a PR, a
+`--report` or `--no-pr`). `orca spawn` with no `--task` makes a task; `spawn` / `send --task <id>`
+link the worker. A task's PRs include the PRs of its live agents' branches (open, or settled after
+the task was made). `task list|show` read (ask); other subcommands need work. No Tasks page yet.
+
 ## Agent memory (`orca memory`, `orca wake`, the Memory page)
 
 Design and the PR series: `docs/design/named-agents-and-memory.md`. Tables (named steps
