@@ -1381,16 +1381,21 @@ async function claimNext(repo: string, branch: string): Promise<db.QueuedMessage
   if (first <= 0) return db.claimQueuedMessage(repo, branch);
   const target = queue[first]!.id;
   const claimed: db.QueuedMessage[] = [];
-  for (let i = 0; i <= first; i++) {
-    const m = await db.claimQueuedMessage(repo, branch);
-    if (!m) break;
-    claimed.push(m);
-    if (m.id === target) break;
+  let pick: db.QueuedMessage | undefined;
+  try {
+    for (let i = 0; i <= first; i++) {
+      const m = await db.claimQueuedMessage(repo, branch);
+      if (!m) break;
+      claimed.push(m);
+      if (m.id === target) break;
+    }
+    // Another claimer took the user message meanwhile: send the head as before.
+    pick = claimed.find((m) => m.id === target) ?? claimed[0];
+    return pick;
+  } finally {
+    // Every other row goes back, a failed claim too: a passed message is never lost.
+    for (const m of claimed) if (m !== pick) await db.releaseQueuedMessage(m.id).catch(db.logUnlessDown("orca: queued message release failed"));
   }
-  // Another claimer took the user message meanwhile: send the head as before.
-  const pick = claimed.find((m) => m.id === target) ?? claimed[0];
-  for (const m of claimed) if (m !== pick) await db.releaseQueuedMessage(m.id).catch(db.logUnlessDown("orca: queued message release failed"));
-  return pick;
 }
 
 /** The argv of a Claude run's yield hook (bin/orca-yield-hook): this bridge's bun, on loopback (always
