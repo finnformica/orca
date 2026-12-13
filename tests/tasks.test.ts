@@ -1,0 +1,227 @@
+// Tasks, the unit of work (docs/design/task-first.md): the pure rules (shared/tasks.ts), the backfill
+// of named step 20261213-task, the store against real Postgres (server/tasks.ts), the `orca task`
+// verb through the orchestrator's tool route, and the /api/tasks routes (server/taskRoutes.ts).
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as db from "../server/db";
+import * as tasks from "../server/tasks";
+import * as orchestrator from "../server/orchestrator";
+import { handleTasks } from "../server/taskRoutes";
+import type { OrcaConfig } from "../server/config";
+import { grantRefusal, type Grant } from "../shared/integrations";
+import { AGENT_VERBS } from "../shared/agents";
+import {
+  branchPrCounts, doneRefusal, parseAgentRef, parsePrRef, parseTaskId, parseTaskStatus, taskIds, taskProblems, taskShownState,
+} from "../shared/tasks";
+import { ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO } from "../web/src/workstream";
+import { freshSchema, type TestDb } from "./pg";
+
+const cfg = { repos: [{ name: "r", repoPath: "/nope", worktreeRoot: "/nope", baseBranch: "main", previewServices: [] }] } as unknown as OrcaConfig;
+
+describe("pure rules", () => {
+  test("ids, statuses, PR and agent refs parse; bad ones do not", () => {
+    expect(parseTaskId("t12")).toBe(12);
+    expect(parseTaskId("12")).toBe(12);
+    expect(parseTaskId("T3")).toBe(3);
+    expect(parseTaskId("x1")).toBeUndefined();
+    expect(parseTaskId("0")).toBeUndefined();
+    expect(taskIds(["t1", "2,t3", "t1"])).toEqual([1, 2, 3]);
+    expect(taskIds(undefined)).toEqual([]);
+    expect(() => taskIds("nope")).toThrow('--task must be a task id like t12 (got "nope")');
+    expect(parseTaskStatus("in progress")).toBe("in_progress");
+    expect(parseTaskStatus("in-progress")).toBe("in_progress");
+    expect(parseTaskStatus("started")).toBeUndefined();
+    expect(parsePrRef("r#5")).toEqual({ repo: "r", number: 5 });
+    expect(parsePrRef("#5", "r")).toEqual({ repo: "r", number: 5 });
+    expect(parsePrRef("5")).toBeUndefined();
+    expect(parseAgentRef("chief")).toEqual({ name: "chief" });
+    expect(parseAgentRef("r/orca/add-cache-1")).toEqual({ repo: "r", branch: "orca/add-cache-1" });
+    expect(parseAgentRef("Bad Name")).toBeUndefined();
+    expect(taskProblems({ title: "", kind: "art", status: "x" }, { needTitle: true })).toEqual([
+      "--title is required", "--kind must be one of: code, research, review, deploy, ops", "--status must be one of: pending, in_progress, done",
+    ]);
+  });
+
+  test("the shown state: a report delivers; a merged PR with none open is done; done with an open PR awaits delivery", () => {
+    const pending = { status: "pending" as const }, working = { status: "in_progress" as const }, done = { status: "done" as const };
+    expect(taskShownState(pending, [])).toBe("pending");
+    expect(taskShownState(working, [])).toBe("in progress");
+    expect(taskShownState(done, [])).toBe("done");
+    expect(taskShownState({ ...working, report: "Findings: …" }, [{ state: "OPEN" }])).toBe("done");
+    expect(taskShownState(working, [{ state: "MERGED" }, { state: "CLOSED" }])).toBe("done");
+    expect(taskShownState(working, [{ state: "MERGED" }, { state: "OPEN" }])).toBe("in progress");
+    expect(taskShownState(done, [{ state: "MERGED" }, { state: "OPEN" }])).toBe("awaiting delivery");
+    expect(taskShownState(done, [{ state: undefined }])).toBe("checking delivery");
+    expect(taskShownState(working, [{ state: undefined }])).toBe("in progress");
+    expect(taskShownState(done, [{ state: "CLOSED" }])).toBe("closed without delivery");
+    expect(taskShownState(working, [{ state: "CLOSED" }])).toBe("in progress");
+  });
+
+  test("done needs a delivery record; an old PR on a reused branch does not deliver", () => {
+    expect(doneRefusal({ prs: 0 })).toContain("needs a delivery record");
+    expect(doneRefusal({ prs: 1 })).toBeUndefined();
+    expect(doneRefusal({ prs: 0, report: "done" })).toBeUndefined();
+    expect(doneRefusal({ prs: 0, noPr: true })).toBeUndefined();
+    expect(branchPrCounts({ state: "OPEN" }, 100)).toBe(true);
+    expect(branchPrCounts({ state: "MERGED", mergedAt: 50 }, 100)).toBe(false);
+    expect(branchPrCounts({ state: "MERGED", mergedAt: 150 }, 100)).toBe(true);
+  });
+
+  test("task list and show read under ask; every other task verb needs work; task is a known verb", () => {
+    const g = (level: Grant["level"]): Grant => ({ level, repos: ["r"], linkId: "l1" }) as Grant;
+    expect(grantRefusal(g("ask"), "task", { _: ["list"] })).toBeUndefined();
+    expect(grantRefusal(g("ask"), "task", { _: ["show", "t1"] })).toBeUndefined();
+    expect(grantRefusal(g("ask"), "task", { _: ["add"] })).toContain('"task add" needs "work"');
+    expect(grantRefusal(g("work"), "task", { _: ["done", "t1"] })).toBeUndefined();
+    expect(grantRefusal(g("notify"), "task", { _: ["list"] })).toContain('"task list" needs "ask"');
+    expect(AGENT_VERBS).toContain("task");
+  });
+});
+
+describe("store, backfill, verbs and routes", () => {
+  let pg: TestDb;
+  let stateDir: string;
+  let prev: Record<string, string | undefined> = {};
+
+  beforeEach(async () => {
+    prev = { ORCA_DATABASE_URL: process.env.ORCA_DATABASE_URL, ORCA_STATE_DIR: process.env.ORCA_STATE_DIR };
+    stateDir = await mkdtemp(join(tmpdir(), "orca-tasks-"));
+    process.env.ORCA_STATE_DIR = stateDir;
+    pg = await freshSchema("tasks");
+    process.env.ORCA_DATABASE_URL = pg.url;
+    await db.close();
+  });
+  afterEach(async () => {
+    await db.close();
+    await pg.drop();
+    await rm(stateDir, { recursive: true, force: true });
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  });
+
+  const pr = (number: number, branch: string, state: string, extra: Partial<db.PrStateRow> = {}): db.PrStateRow => ({
+    repo: "r", number, branch, state, isDraft: false, title: `PR ${number}`, url: `https://github.com/o/r/pull/${number}`, data: {}, syncedAt: Date.now(), ...extra,
+  });
+  const rerunStep = async () => {
+    const step = db.MIGRATIONS.find((s) => s.name === "20261213-task");
+    expect(step?.idempotent).toBe(true);
+    await db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => { await tx.unsafe(step!.sql); }));
+  };
+  const tool = (words: string[], args: Record<string, unknown> = {}) => orchestrator.tool(cfg, "task", { _: words, ...args });
+
+  test("T1: the backfill gives each workstream one task with its agent and its PRs; a rerun adds nothing", async () => {
+    await db.workstreamId("r", "feat-a");
+    await db.patchEnrichment("r", "feat-a", { title: "Add cache", prompt: "Add a response cache", orchestrated: true });
+    await db.workstreamId("r", "feat-b");
+    await db.patchEnrichment("r", "feat-b", { title: "Fix login" });
+    await db.archive("r", "feat-b");
+    await db.workstreamId("r", "feat-c");
+    await db.workstreamId("r", "feat-d"); // closed, then the branch name is reused by new work
+    await db.archive("r", "feat-d");
+    await new Promise((res) => setTimeout(res, 5));
+    await db.workstreamId("r", "feat-d");
+    await db.workstreamId(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH); // a named agent: no task
+    await db.upsertPrStates([pr(5, "feat-a", "OPEN"), pr(6, "feat-b", "MERGED", { mergedAt: Date.now() }), pr(7, "feat-d", "OPEN")]);
+
+    await rerunStep();
+    const all = await tasks.list({ all: true });
+    expect(all.length).toBe(5);
+    const byBranch = (b: string) => all.filter((t) => t.agents.some((a) => a.branch === b));
+    const [a] = byBranch("feat-a");
+    expect(a).toMatchObject({ title: "Add cache", text: "Add a response cache", kind: "code", repo: "r", status: "in_progress", owner: "chief", origin: "backfill", shown: "in progress" });
+    expect(a!.prs.map((p) => [p.number, p.state, p.via])).toEqual([[5, "OPEN", "link"]]);
+    const [b] = byBranch("feat-b");
+    expect(b).toMatchObject({ title: "Fix login", status: "done", shown: "done" });
+    expect(b!.owner).toBeUndefined();
+    expect(b!.agents[0]!.archived).toBe(true);
+    const [c] = byBranch("feat-c");
+    expect(c).toMatchObject({ title: "feat-c", status: "in_progress", prs: [] });
+    const d = byBranch("feat-d");
+    expect(d.length).toBe(2);
+    expect(d.find((t) => t.status === "done")!.prs).toEqual([]); // the old, closed workstream
+    expect(d.find((t) => t.status === "in_progress")!.prs.map((p) => p.number)).toEqual([7]);
+    // The agent → PR link: one PR may belong to many agents; the backfill links the branch's own.
+    expect((await tasks.forAgent("r", "feat-a")).prs.map((p) => [p.number, p.via])).toEqual([[5, "link"]]);
+
+    await rerunStep();
+    expect((await tasks.list({ all: true })).length).toBe(5);
+  });
+
+  test("T2: orca task add, list, show, status, link, done and assign", async () => {
+    const added = await tool(["add"], { title: "Research caches", kind: "research", text: "Compare three caches" });
+    expect(added).toContain('Added t1 "Research caches" (research, pending)');
+    expect(await tool(["list"])).toContain('t1 · pending · research · no repo · owner: user · "Research caches" · no agent');
+    await expect(tool(["add"], { title: "x", kind: "art" })).rejects.toThrow("--kind must be one of");
+    await expect(tool(["add"], { title: "x", repo: "nope" })).rejects.toThrow("--repo must be one of: r");
+
+    expect(await tool(["status", "t1", "in_progress"], { note: "reading docs" })).toContain("Note: reading docs");
+    await expect(tool(["status", "t1", "done"])).rejects.toThrow("use orca task done");
+
+    // A named agent and a worker branch both link; a PR links to the task and to each named agent.
+    await db.workstreamId("r", "orca/cache-1");
+    await db.upsertPrStates([pr(9, "other-branch", "OPEN"), pr(10, "orca/cache-1", "OPEN")]);
+    expect(await tool(["link", "t1"], { agent: ["research", "r/orca/cache-1"], pr: "r#9" })).toContain("Linked. t1");
+    await expect(tool(["link", "t1"], { agent: "r/no-such-branch" })).rejects.toThrow("no agent session r/no-such-branch");
+    await expect(tool(["link", "t1"], { agent: "ghost" })).rejects.toThrow('"ghost" is not a named agent');
+    const t = (await tasks.get(1))!;
+    expect(t.agents.map((a) => `${a.repo}/${a.branch}`).sort()).toEqual([`${ORCHESTRATOR_REPO}/research`, "r/orca/cache-1"]);
+    // #9 by the explicit link; #10 because it is the open PR of a linked agent's branch.
+    expect(t.prs.map((p) => [p.number, p.via])).toEqual([[9, "link"], [10, "branch"]]);
+    expect((await tasks.forAgent("r", "orca/cache-1")).prs.map((p) => [p.number, p.via])).toEqual([[9, "link"], [10, "branch"]]);
+    expect((await tasks.forAgent("r", "orca/cache-1")).tasks.map((x) => x.id)).toEqual([1]);
+    const shown = await tool(["show", "t1"]);
+    expect(shown).toContain("note: reading docs");
+    expect(shown).toContain("r/orca/cache-1 · chat ");
+    expect(shown).toContain('r#9 (open) "PR 9"');
+
+    // Done with open PRs: stored done, shown awaiting delivery; merged and none open: done.
+    expect(await tool(["done", "t1"])).toContain('shown state is "awaiting delivery"');
+    await db.upsertPrStates([pr(9, "other-branch", "MERGED", { mergedAt: Date.now() }), pr(10, "orca/cache-1", "CLOSED", { closedAt: Date.now() })]);
+    expect((await tasks.get(1))!.shown).toBe("done");
+
+    // No delivery record: refused. `--no-pr` as a switch before the id still finds the id.
+    await tool(["add"], { title: "Check deploy", kind: "deploy" });
+    await expect(tool(["done", "t2"])).rejects.toThrow("needs a delivery record");
+    expect(await tool(["done"], { "no-pr": "t2" })).toContain("Done: t2");
+    await tool(["add"], { title: "Review PR" });
+    expect(await tool(["done", "t3"], { report: "Two comments left on r#9." })).toContain("Done: t3");
+    expect((await tasks.get(3))!.report).toBe("Two comments left on r#9.");
+
+    expect(await tool(["assign", "t3"], { to: "chief" })).toContain("owner chief");
+    await expect(tool(["assign", "t3"], { to: "ghost" })).rejects.toThrow('"ghost" is not a named agent');
+    expect(await tool(["list"])).toBe("No open tasks.");
+    expect((await tool(["list"], { all: "" })).split("\n").length).toBe(3);
+    expect(await tool(["list"], { status: "done", kind: "deploy" })).toContain("t2 · done · deploy");
+
+    expect(await tool(["link", "t1"], { agent: "research", remove: "" })).toContain("Unlinked. t1");
+    expect((await tasks.get(1))!.agents.map((a) => a.branch)).toEqual(["orca/cache-1"]);
+    await expect(tool(["nope"])).rejects.toThrow("usage: orca task");
+  });
+
+  test("T3: the /api/tasks routes list, make, change and link", async () => {
+    const call = async (method: string, path: string, body: Record<string, unknown> = {}) => {
+      const url = new URL(`http://x${path}`);
+      const res = await handleTasks(new Request(url, { method }), url, body);
+      return { status: res!.status, body: await res!.json() as Record<string, any> };
+    };
+    expect(await handleTasks(new Request("http://x/api/other"), new URL("http://x/api/other"), {})).toBeUndefined();
+    const made = await call("POST", "/api/tasks", { title: "Ship the cache", repo: "r", kind: "code" });
+    expect(made.body.task).toMatchObject({ id: 1, title: "Ship the cache", repo: "r", status: "pending", origin: "user", shown: "pending" });
+    expect((await call("POST", "/api/tasks", { title: "" })).status).toBe(400);
+    expect((await call("GET", "/api/tasks/t1")).body.task.title).toBe("Ship the cache");
+    expect((await call("GET", "/api/tasks/99")).status).toBe(404);
+
+    await db.workstreamId("r", "ship-cache");
+    const linked = await call("POST", "/api/tasks/1/link", { agents: ["r/ship-cache"], prs: ["r#3"] });
+    expect(linked.body.task.agents.map((a: { branch: string }) => a.branch)).toEqual(["ship-cache"]);
+    expect(linked.body.task.prs).toEqual([{ repo: "r", number: 3, via: "link" }]); // not synced yet: no state
+
+    expect((await call("POST", "/api/tasks/1", { status: "done" })).body.task).toMatchObject({ status: "done", shown: "checking delivery" });
+    expect((await call("POST", "/api/tasks/1", { status: "in_progress", note: "more to do" })).body.task).toMatchObject({ status: "in_progress", note: "more to do" });
+    expect((await call("GET", "/api/tasks")).body.tasks.length).toBe(1);
+    expect((await call("GET", "/api/tasks?status=done")).body.tasks.length).toBe(0);
+    expect((await call("GET", "/api/tasks?kind=art")).status).toBe(400);
+    expect((await call("GET", "/api/tasks/agent?repo=r&branch=ship-cache")).body.tasks.map((t: { id: number }) => t.id)).toEqual([1]);
+  });
+});

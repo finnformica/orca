@@ -1346,6 +1346,97 @@ export const MIGRATIONS: MigrationStep[] = [
     // id). It is stored and encrypted like any other; only the scrub of replies and transcripts skips it.
     sql: `ALTER TABLE secret ADD COLUMN IF NOT EXISTS public BOOLEAN NOT NULL DEFAULT false;`,
   },
+  {
+    name: "20261213-task",
+    idempotent: true,
+    // Tasks (docs/design/task-first.md; store server/tasks.ts; rules shared/tasks.ts): the unit of
+    // work, many-to-many with agent sessions (a `workstream` row: a worker's branch or a named
+    // agent's) and with PRs. `agent_pr` links an agent to a PR other than its own branch's. The
+    // backfill gives each workstream outside `@orca` with no task link one task, linked to it and to
+    // its branch's PRs (the live workstream of a branch wins, else the newest archived one). A rerun
+    // adds nothing: each INSERT ends in a NOT EXISTS guard (tests/migrations.test.ts requires that form).
+    sql: `
+      CREATE TABLE IF NOT EXISTS task (
+        id BIGSERIAL PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'code' CHECK (kind IN ('code', 'research', 'review', 'deploy', 'ops')),
+        repo TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'done')),
+        owner_agent TEXT,
+        origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'agent', 'backfill')),
+        note TEXT,
+        report TEXT,
+        origin_workstream_id BIGINT REFERENCES workstream(id),
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        done_at BIGINT
+      );
+      CREATE INDEX IF NOT EXISTS task_user_status ON task (user_id, status, updated_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS task_origin_ws ON task (origin_workstream_id) WHERE origin_workstream_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS task_agent (
+        user_id TEXT NOT NULL,
+        task_id BIGINT NOT NULL REFERENCES task(id),
+        workstream_id BIGINT NOT NULL REFERENCES workstream(id),
+        linked_at BIGINT NOT NULL,
+        linked_by TEXT NOT NULL,
+        PRIMARY KEY (task_id, workstream_id)
+      );
+      CREATE INDEX IF NOT EXISTS task_agent_ws ON task_agent (workstream_id);
+      CREATE TABLE IF NOT EXISTS task_pr (
+        user_id TEXT NOT NULL,
+        task_id BIGINT NOT NULL REFERENCES task(id),
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        linked_at BIGINT NOT NULL,
+        linked_by TEXT NOT NULL,
+        PRIMARY KEY (task_id, repo, number)
+      );
+      CREATE INDEX IF NOT EXISTS task_pr_pr ON task_pr (user_id, repo, number);
+      CREATE TABLE IF NOT EXISTS agent_pr (
+        user_id TEXT NOT NULL,
+        workstream_id BIGINT NOT NULL REFERENCES workstream(id),
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        linked_at BIGINT NOT NULL,
+        linked_by TEXT NOT NULL,
+        PRIMARY KEY (workstream_id, repo, number)
+      );
+      CREATE INDEX IF NOT EXISTS agent_pr_pr ON agent_pr (user_id, repo, number);
+
+      INSERT INTO task (user_id, title, text, kind, repo, status, owner_agent, origin, origin_workstream_id, created_at, updated_at, done_at)
+      SELECT w.user_id,
+        LEFT(COALESCE(NULLIF(w.data->>'title', ''), w.branch, 'workstream ' || w.id), 200),
+        COALESCE(w.data->>'prompt', ''),
+        'code', w.repo,
+        CASE WHEN w.archived_at IS NULL THEN 'in_progress' ELSE 'done' END,
+        CASE WHEN w.data->>'orchestrated' = 'true' THEN 'chief' END,
+        'backfill', w.id, w.created_at, COALESCE(w.archived_at, w.created_at), w.archived_at
+      FROM workstream w
+      WHERE w.repo <> '@orca'
+        AND NOT EXISTS (SELECT 1 FROM task_agent ta WHERE ta.workstream_id = w.id)
+        AND NOT EXISTS (SELECT 1 FROM task t WHERE t.origin_workstream_id = w.id);
+      INSERT INTO task_agent (user_id, task_id, workstream_id, linked_at, linked_by)
+      SELECT t.user_id, t.id, t.origin_workstream_id, t.created_at, 'backfill'
+      FROM task t WHERE t.origin = 'backfill' AND t.origin_workstream_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM task_agent x WHERE x.task_id = t.id AND x.workstream_id = t.origin_workstream_id);
+      INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by)
+      SELECT p.user_id, w.id, p.repo, p.number, w.created_at, 'backfill'
+      FROM pr_state p
+      JOIN LATERAL (
+        SELECT x.id, x.created_at FROM workstream x
+        WHERE x.user_id = p.user_id AND x.repo = p.repo AND x.branch = p.branch
+        ORDER BY (x.archived_at IS NULL) DESC, x.created_at DESC LIMIT 1
+      ) w ON true
+      JOIN task t ON t.origin_workstream_id = w.id AND t.origin = 'backfill'
+      WHERE NOT EXISTS (SELECT 1 FROM agent_pr x WHERE x.workstream_id = w.id AND x.repo = p.repo AND x.number = p.number);
+      INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by)
+      SELECT a.user_id, t.id, a.repo, a.number, a.linked_at, 'backfill'
+      FROM agent_pr a JOIN task t ON t.origin_workstream_id = a.workstream_id AND t.origin = 'backfill'
+      WHERE a.linked_by = 'backfill'
+        AND NOT EXISTS (SELECT 1 FROM task_pr x WHERE x.task_id = t.id AND x.repo = a.repo AND x.number = a.number);`,
+  },
 ];
 
 export type MigrationMismatch = { id: number; recorded: string; expected: string; idempotent: boolean };

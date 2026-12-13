@@ -126,6 +126,8 @@ describe("bin/orca-yield-hook", () => {
     port: 0,
     async fetch(req) {
       seen.push(await req.json());
+      // Bun's own Response: the preloaded DOM (tests/happydom.ts) replaces the global one, and
+      // Bun.serve does not take happy-dom's.
       return native.Response.json(answer);
     },
   });
@@ -134,7 +136,7 @@ describe("bin/orca-yield-hook", () => {
     const proc = Bun.spawn([process.execPath, YIELD_HOOK, base, "run-7"], { stdin: "pipe", stdout: "pipe" });
     proc.stdin.write(stdin);
     proc.stdin.end();
-    const out = await new Response(proc.stdout).text();
+    const out = await new native.Response(proc.stdout).text();
     return { code: await proc.exited, out: JSON.parse(out) };
   };
   test("it posts the run id and the event, and prints the bridge's hook output", async () => {

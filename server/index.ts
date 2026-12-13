@@ -39,10 +39,13 @@ import * as gmailOauth from "./integrations/adapters/gmail/oauth";
 import { CALLBACK_PATH as GOOGLE_CALLBACK_PATH } from "./integrations/adapters/gmail/google";
 import { deadNotification, webAdapter } from "./integrations/adapters/web";
 import * as orchestrator from "./orchestrator";
+import * as errands from "./errands";
+import { ERRAND_REPO, errandTaskId } from "../shared/errands";
 import * as agents from "./agents";
 import { AGENT_VERBS, agentOfBranch, cleanReportsTo, defaultAgentName } from "../shared/agents";
 import * as scheduledWake from "./scheduledWake";
 import { handleMemory } from "./memoryRoutes";
+import { handleTasks } from "./taskRoutes";
 import * as primary from "./primary";
 import { scrubbedEnv } from "./env";
 import * as mergeQueue from "./mergeQueue";
@@ -209,6 +212,8 @@ primary.onPrimary(async () => {
 // ignorant of configuration.
 agent.onQueuedMessage(async (message) => {
   const cfg = await loadConfig();
+  // An errand (shared/errands.ts) has no repo config: its own launcher, in its own directory.
+  if (message.repo === ERRAND_REPO) return errands.launchQueued(cfg, message);
   await launchQueued(cfg, repoOf(cfg, message.repo), message);
 });
 
@@ -802,6 +807,9 @@ async function api(req: Request, url: URL): Promise<Response> {
   // The Memory page (server/memoryRoutes.ts): Postgres only, answered here, never forwarded.
   const memoryAnswer = await handleMemory(req, url, body);
   if (memoryAnswer) return memoryAnswer;
+  // Tasks (server/taskRoutes.ts, docs/design/task-first.md): Postgres only, answered here, never forwarded.
+  const taskAnswer = await handleTasks(req, url, body);
+  if (taskAnswer) return taskAnswer;
   // Handoff packs (server/handoff.ts): context for another Orca server, carried by the browser. Never
   // forwarded: the packs are this database's, and the import queues to THIS side's orchestrator.
   if (p === "/api/handoffs" || p.startsWith("/api/handoffs/") || p === "/api/handoff/import") {
@@ -1279,8 +1287,13 @@ async function api(req: Request, url: URL): Promise<Response> {
   // default placement.
   const repoName = url.searchParams.get("repo") ?? body.repo;
   const agentDir = repoName === ORCHESTRATOR_REPO ? orchestrator.dir(agentOfBranch(String(url.searchParams.get("branch") ?? body.branch ?? ORCHESTRATOR_BRANCH))) : "";
+  // An errand's conversation (shared/errands.ts) is the same: a reserved repo with no git behind it,
+  // answered here (its turns are in the database; its runs are on the orchestrator's instance).
+  const errandDir = repoName === ERRAND_REPO ? errands.dir(errandTaskId(String(url.searchParams.get("branch") ?? body.branch ?? "")) ?? 0) : "";
   const repo = repoName === ORCHESTRATOR_REPO
     ? { name: ORCHESTRATOR_REPO, repoPath: agentDir, worktreeRoot: agentDir, baseBranch: "", previewServices: [], runsOn: cfg.orchestratorOn }
+    : repoName === ERRAND_REPO
+    ? { name: ERRAND_REPO, repoPath: errandDir, worktreeRoot: errandDir, baseBranch: "", previewServices: [], runsOn: cfg.orchestratorOn }
     : repoOf(cfg, repoName);
   // A repo this instance doesn't run is handled by the instance that does.
   const forwarded = await forwardToOwner(req, url, repo, cfg, body);

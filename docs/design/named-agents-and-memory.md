@@ -52,7 +52,8 @@ Two well-known patterns shape the store:
 - G1. The Chief of Staff keeps decisions and tasks across context resets. Nothing it was told goes
   missing without a trace.
 - G2. Memory is generic and human-like. An agent writes a memory in its own words. It revises,
-  links and forgets memories. A task is a memory plus an optional scheduled wake.
+  links and forgets memories. A task is a memory plus an optional scheduled wake. (Replaced on
+  2026-12-13: a task is now a row of the `task` table. See `docs/design/task-first.md`.)
 - G3. Every change to a memory is a revision. The user can see who changed what, when and why, and
   can revert it.
 - G4. An agent can wake itself at a time or on an event that it chooses.
@@ -65,7 +66,8 @@ Two well-known patterns shape the store:
 ### Non-goals
 
 - No daily brief and no routines. An agent sets its own wakes (Finn's call).
-- No task board, no commitments table and no task states. A task is a memory.
+- No task board, no commitments table and no task states. A task is a memory. (Replaced on
+  2026-12-13: tasks have their own table and states. See `docs/design/task-first.md`.)
 - No embeddings and no vector index. Postgres full-text search is the first step. Section 10 says
   when to add more.
 - No memory for one-off workers and no repo memory. Worker learnings are out of scope for now.
