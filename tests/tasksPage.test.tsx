@@ -175,6 +175,35 @@ describe("the Tasks page", () => {
     expect(location.pathname).toBe("/r/prs/8/chat");
   });
 
+  test("a task with a source shows 'From your message', linked to the orchestrator chat, which scrolls to the turn", async () => {
+    const now = Date.now();
+    apiFake.tasksData = [task({
+      id: 5, title: "Fix the flaky test",
+      source: { messageIds: [12], wakeRunId: "wake-1", agent: "chief", link: "/orchestrator?agent=chief&turn=wake-1&message=12" },
+    })];
+    apiFake.turnsData.set("@orca::orchestrator", [{ id: "wake-1", provider: "claude", instruction: "fix the flaky test", prompt: "", response: "Spawned r/fix.", startedAt: now - 1000, finishedAt: now }]);
+    const scrolled: string[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { scrolled.push(this.dataset.runId ?? ""); };
+    await open("/");
+    await waitFor(() => rows().length === 1);
+    const link = one("task-source", rows()[0]!)!;
+    expect(link.textContent).toBe("From your message");
+    expect(link.getAttribute("href")).toBe("/orchestrator?agent=chief&turn=wake-1&message=12");
+    await click(link);
+    // The row under the link never opens: only the orchestrator chat does.
+    expect(location.pathname).toBe("/orchestrator");
+    expect(location.search).toBe("?agent=chief&turn=wake-1&message=12");
+    await waitFor(() => one("orchestrator-page"));
+    await waitFor(() => scrolled.includes("wake-1"));
+  });
+
+  test("a task with no source shows no 'From your message' link", async () => {
+    seed();
+    await open("/");
+    await waitFor(() => rows().length === 2);
+    expect(one("task-source", rows()[0]!)).toBeUndefined();
+  });
+
   test("an errand (no board row) opens its recorded turns in the conversation modal, not a dead page", async () => {
     apiFake.tasksData = [task({
       id: 4, title: "Check the deploy", kind: "deploy", status: "in_progress", shown: "in progress",

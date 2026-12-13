@@ -24,7 +24,7 @@ import { useCoarse, useNarrow } from "@/lib/viewport";
 import { openOrchestrator } from "@/lib/orchestratorOpen";
 import { sendToAgents, sendToOrchestrator } from "@/lib/orchestratorOutbox";
 import { useSwipeToDismiss } from "@/lib/gestures";
-import { useRoute } from "@/lib/route";
+import { useRoute, useSearch } from "@/lib/route";
 
 // The card's terminal: a modal you open in place (no navigating to the detail page) showing the
 // branch's conversation — the same ChatPanel as the Agent page and the orchestrator — with the follow-up
@@ -540,6 +540,26 @@ export function OrchestratorPage() {
     repo: ORCHESTRATOR_REPO, hasRemote: false, branch: state?.branch ?? ORCHESTRATOR_BRANCH, title: "Orca", prompt: "", lane: "LOCAL",
     worktreePath: state?.key, agentStatus: state?.running ? "running" : "idle",
   };
+  // A task's "From your message" link (shared/taskSource.ts `sourceLink`) names the wake's turn and
+  // the user's own message in it. A turn's own bubbles carry no id of their own yet, so the turn
+  // itself (`data-run-id`) is the finest anchor this chat can scroll to; best effort, since the turn
+  // may take a moment to load, or may not be the main chat's.
+  const search = useSearch();
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const turn = params.get("turn"), message = params.get("message");
+    if (!turn && !message) return;
+    if (!turn) return;
+    let cancelled = false, tries = 0;
+    const attempt = () => {
+      if (cancelled) return;
+      const el = document.querySelector(`[data-run-id="${CSS.escape(turn)}"]`);
+      if (el) { el.scrollIntoView({ block: "center" }); return; }
+      if (++tries < 20) setTimeout(attempt, 150);
+    };
+    attempt();
+    return () => { cancelled = true; };
+  }, [search]);
   return (
     <div data-slot="orchestrator-page" data-keyboard-fill className={cn("flex flex-col", ORCHESTRATOR_PAGE_NARROW)}>
       {/* Narrow: the desktop's 48px row (it was 60px, padded 12px all round) with the conversation's
