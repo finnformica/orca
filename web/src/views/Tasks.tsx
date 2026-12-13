@@ -2,11 +2,12 @@
 // shown state, owner, agents and PRs; and a task's own page with its text, note, report, links and the
 // actions the API has (status, done, link and unlink). Agents stay one click away: each linked agent
 // opens its existing chat. Data: GET /api/tasks and /api/tasks/<id> (server/taskRoutes.ts) through the
-// one query cache, refetched every 10 s like the Inbox and whenever the board's rows change. The rules
-// are pure in lib/taskView.ts; the view lives in the URL, so a filtered view is a link.
-import { useId, useMemo, useState, type ReactNode } from "react";
+// one query cache (lib/useTasks.ts), refetched every 10 s like the Inbox and whenever the board's rows
+// change. The rules are pure in lib/taskView.ts; the view lives in the URL, so a filtered view is a link.
+// A linked agent with a board row is drawn with the Agents rows' own parts (AgentParts.tsx): its live
+// state, its PR's state, merge mark, CI and preview link, and its last report.
+import { useId, useState, type MouseEvent, type ReactNode } from "react";
 import { getDefaultStore } from "jotai";
-import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, GitPullRequest, ListTodo, MessageSquare, Plus, Quote, X } from "lucide-react";
 import { api } from "../api";
 import { useWorkstreams, type Row } from "../store";
@@ -15,10 +16,11 @@ import { ago } from "../workstream";
 import { statusLabel, type TaskAgentLink, type TaskPrLink, type TaskView } from "../../../shared/tasks";
 import { agentSide, sideLabel } from "../../../shared/rooms";
 import {
-  EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentTarget, filterTasks, parseTaskQuery, prStateLabel, shownTone,
+  EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prStateLabel, prsBesideAgents, shownTone,
   taskFacets, taskPath, taskQueryString, taskRef, type TaskQuery,
 } from "@/lib/taskView";
-import { queryClient, useRefetchOnChange } from "@/lib/queryClient";
+import { queryClient } from "@/lib/queryClient";
+import { useTask, useTasks } from "@/lib/useTasks";
 import { orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { openOrchestrator } from "@/lib/orchestratorOpen";
 import { notifyLocal } from "@/lib/notificationStore";
@@ -28,6 +30,7 @@ import { Empty, Pill, RepoBadge, RowSkeleton, VCard } from "@/components/console
 import { AgentPill } from "@/components/AgentPill";
 import { Markdown } from "@/components/Markdown";
 import { CiChip } from "./PrPanels";
+import { AgentSignals, PrSignals } from "./AgentParts";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -38,35 +41,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
-const LIVE_MS = 10_000;
-
 const failed = (label: string, e: unknown) => {
   const error = e instanceof Error ? e.message : String(e);
   notifyLocal({ kind: "action_failed", repo: "", title: `Tasks · ${label}`, label, body: error, copy: `Action: ${label}\nError:\n${error}`, ask: `${label} on the Tasks page failed: ${error}. Please investigate.` });
 };
-
-/** A signature of what the board shows that a task's PRs and agents depend on: when it changes (a
- *  PR merged, a run finished, a new branch), the tasks are read again at once, as the board is. */
-function useBoardSignature(): string {
-  const rows = useWorkstreams();
-  return useMemo(() => rows.map((r) => `${r.repo}/${r.branch}:${r.prNumber ?? ""}:${r.lane}:${r.agentStatus ?? ""}:${r.ciStatus ?? ""}`).join("|"), [rows]);
-}
-
-function useTasks() {
-  const q = useQuery({ queryKey: ["tasks"], queryFn: api.tasks, refetchInterval: LIVE_MS }, queryClient);
-  useRefetchOnChange(q.refetch, useBoardSignature());
-  return q;
-}
-
-function useTask(id: number) {
-  const q = useQuery({
-    queryKey: ["task", id], queryFn: () => api.task(id).then((r) => r.task), refetchInterval: LIVE_MS,
-    // The list's copy paints at once; the task's own read replaces it.
-    placeholderData: () => queryClient.getQueryData<TaskView[]>(["tasks"])?.find((t) => t.id === id),
-  }, queryClient);
-  useRefetchOnChange(q.refetch, useBoardSignature());
-  return q;
-}
 
 /** A change's answer is the task as it is now: show it, and read the list again. */
 function applied(task: TaskView) {
@@ -159,10 +137,24 @@ function FilterOption({ label, count, checked, onToggle }: { label: string; coun
   );
 }
 
+// A click on a control in the row (a link, a button, a menu or a dialog a portal draws) is that
+// control's, never the row's: the row opens the task only from its own text.
+const INTERACTIVE = "a, button, input, textarea, select, dialog, [role=menu], [role=menuitem], [role=dialog]";
+
 function TaskRow({ t }: { t: TaskView }) {
+  const rows = useWorkstreams();
   const open = () => navigate(taskPath(t.id));
+  const onClick = (e: MouseEvent<HTMLDivElement>) => {
+    const el = e.target as HTMLElement;
+    if (!e.currentTarget.contains(el) || (el !== e.currentTarget && el.closest(INTERACTIVE))) return;
+    open();
+  };
+  // A worker on the board gets its own line (AgentSignals); the rest stay links in the meta line.
+  const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [{ a, row }] : []; });
+  const others = t.agents.filter((a) => !agentRow(a, rows));
+  const prs = prsBesideAgents(t, rows);
   return (
-    <div data-slot="task-row" data-task={t.id} data-shown={t.shown} role="link" tabIndex={0} onClick={open}
+    <div data-slot="task-row" data-task={t.id} data-shown={t.shown} role="link" tabIndex={0} onClick={onClick}
       onKeyDown={(e) => { if (e.key === "Enter") open(); }}
       className="hover:bg-accent/40 flex cursor-pointer flex-col gap-1.5 px-4 py-3">
       <div className="flex min-w-0 items-center gap-2">
@@ -175,10 +167,15 @@ function TaskRow({ t }: { t: TaskView }) {
         <span data-slot="task-kind">{t.kind}</span>
         <Owner owner={t.owner} />
         <SourceLink source={t.source} />
-        {t.agents.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-agents">{t.agents.map((a) => <AgentLink key={a.workstreamId} a={a} />)}</span>}
-        {t.prs.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-prs">{t.prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}</span>}
+        {others.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-agents">{others.map((a) => <AgentLink key={a.workstreamId} a={a} />)}</span>}
+        {prs.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-prs">{prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}</span>}
         <span className="ml-auto">updated {ago(t.updatedAt)}</span>
       </div>
+      {live.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-2 pt-0.5" data-slot="task-agent-lines">
+          {live.map(({ a, row }) => <AgentSignals key={a.workstreamId} row={row} lead={<AgentLink a={a} />} />)}
+        </div>
+      )}
     </div>
   );
 }
@@ -252,20 +249,24 @@ const refuseSend = async (): Promise<void> => {
   throw new Error("This session has no live worktree. Ask the orchestrator to continue it.");
 };
 
-/** A linked PR: its number (to GitHub), its state and, while open, the board's CI chip. */
+/** A linked PR: its number (to GitHub) and its state. With a board row (an open PR, or one merged
+ *  this week) it gets the Agents rows' PR parts (PrSignals): the state pill, the merge mark, CI and
+ *  the preview link. Else pr_state's word and, while open, the board's CI chip. */
 function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {
   const rows = useWorkstreams();
-  const ci = p.state?.toUpperCase() === "OPEN" ? rows.find((r) => r.repo === p.repo && r.prNumber === p.number)?.ciStatus : undefined;
+  const row = rows.find((r) => r.repo === p.repo && r.prNumber === p.number);
+  const ci = p.state?.toUpperCase() === "OPEN" ? row?.ciStatus : undefined;
   const label = `${p.repo === taskRepo ? "" : p.repo}#${p.number}`;
   const href = p.url || `/${p.repo}/prs/${p.number}`;
+  const link = (
+    <a href={href} target={p.url ? "_blank" : undefined} rel="noreferrer" className="text-foreground inline-flex items-center gap-1 hover:underline"
+      onClick={(e) => { if (!p.url) { e.preventDefault(); navigate(href); } }}>
+      <GitPullRequest className="size-3" />{label}
+    </a>
+  );
   return (
-    <span className="inline-flex items-center gap-1" data-slot="task-pr" data-pr={`${p.repo}#${p.number}`} data-state={prStateLabel(p.state)} onClick={(e) => e.stopPropagation()}>
-      <a href={href} target={p.url ? "_blank" : undefined} rel="noreferrer" className="text-foreground inline-flex items-center gap-1 hover:underline"
-        onClick={(e) => { if (!p.url) { e.preventDefault(); navigate(href); } }}>
-        <GitPullRequest className="size-3" />{label}
-      </a>
-      <span>{prStateLabel(p.state)}</span>
-      {ci && <CiChip repo={p.repo} prNumber={p.number} ciStatus={ci} />}
+    <span className="inline-flex flex-wrap items-center gap-1 [&_[data-slot=badge]]:h-5 [&_[data-slot=badge]]:px-1.5 [&_[data-slot=badge]]:py-0 [&_[data-slot=badge]]:text-[11px]" data-slot="task-pr" data-pr={`${p.repo}#${p.number}`} data-state={prStateLabel(p.state)} onClick={(e) => e.stopPropagation()}>
+      {row ? <PrSignals row={row} link={link} /> : <>{link}<span>{prStateLabel(p.state)}</span>{ci && <CiChip repo={p.repo} prNumber={p.number} ciStatus={ci} />}</>}
     </span>
   );
 }
@@ -342,13 +343,8 @@ export function TaskPage({ id }: { id: number }) {
         <div className="min-w-0 space-y-5">
           <VCard title="Agents" slot="task-agent-list" bodyClass="divide-y">
             {t.agents.length === 0 && <p className="text-muted-foreground px-4 py-3 text-[13px]">No agent works on it yet.</p>}
-            {t.agents.map((a) => (
-              <div key={a.workstreamId} className="flex min-h-10 items-center gap-2 px-4 py-2 text-[13px]">
-                <AgentLink a={a} />
-                <span className="text-muted-foreground ml-auto shrink-0 text-xs">{ago(a.linkedAt)}</span>
-                <UnlinkButton label={`Unlink ${agentRef(a)}`} busy={busy} onClick={() => void act("Unlink agent", () => api.linkTask(t.id, { agents: [agentRef(a)], remove: true }))} />
-              </div>
-            ))}
+            {t.agents.map((a) => <TaskAgentItem key={a.workstreamId} a={a} busy={busy}
+              onUnlink={() => void act("Unlink agent", () => api.linkTask(t.id, { agents: [agentRef(a)], remove: true }))} />)}
             <LinkForm slot="task-link-agent" placeholder="chief or repo/branch" busy={busy}
               onLink={(v) => act("Link agent", () => api.linkTask(t.id, { agents: [v] }))} />
           </VCard>
@@ -371,6 +367,22 @@ export function TaskPage({ id }: { id: number }) {
       </div>
       {finishing && <DoneDialog t={t} onClose={() => setFinishing(false)}
         onDone={async (body) => { if (await act("Mark done", () => api.updateTask(t.id, { status: "done", ...body }))) setFinishing(false); }} />}
+    </div>
+  );
+}
+
+/** One linked agent on a task's page: its chat link, when it was linked and Unlink; then, for a
+ *  worker on the board, its live state, PR parts and last report (AgentSignals). */
+function TaskAgentItem({ a, busy, onUnlink }: { a: TaskAgentLink; busy: boolean; onUnlink: () => void }) {
+  const row = agentRow(a, useWorkstreams());
+  return (
+    <div data-slot="task-agent-item" className="flex min-h-10 flex-col gap-1.5 px-4 py-2 text-[13px]">
+      <div className="flex min-w-0 items-center gap-2">
+        <AgentLink a={a} />
+        <span className="text-muted-foreground ml-auto shrink-0 text-xs">{ago(a.linkedAt)}</span>
+        <UnlinkButton label={`Unlink ${agentRef(a)}`} busy={busy} onClick={onUnlink} />
+      </div>
+      {row && <AgentSignals row={row} />}
     </div>
   );
 }

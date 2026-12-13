@@ -100,6 +100,36 @@ export const shownTone = (s: TaskShownState): "default" | "blue" | "green" | "am
 /** A PR's state as the page writes it: open, merged, closed, or not synced (no pr_state row yet). */
 export const prStateLabel = (state?: string): string => (state ? state.toLowerCase() : "not synced");
 
+/** The key of one agent session in `tasksByAgent`. */
+export const agentKey = (repo: string, branch: string): string => `${repo}\u0000${branch}`;
+
+/** Every agent session's tasks, by `agentKey`: the Agents rows' expand and the agent page's Tasks.
+ *  Each list is in page order (`filterTasks`): work in hand first, finished last, newest first. A
+ *  task with the same session linked twice shows once. */
+export function tasksByAgent(tasks: TaskView[]): Map<string, TaskView[]> {
+  const out = new Map<string, TaskView[]>();
+  for (const t of filterTasks(tasks, { ...EMPTY_TASK_QUERY, done: true })) {
+    for (const k of new Set(t.agents.map((a) => agentKey(a.repo, a.branch)))) out.set(k, [...(out.get(k) ?? []), t]);
+  }
+  return out;
+}
+
+/** The board row of a linked agent: a worker's live branch only (a named agent or an errand has none). */
+export function agentRow<R extends { repo: string; branch: string }>(a: Pick<TaskAgentLink, "repo" | "branch">, rows: R[]): R | undefined {
+  if (a.repo === AGENTS_REPO || a.repo === ERRAND_REPO) return undefined;
+  return rows.find((r) => r.repo === a.repo && r.branch === a.branch);
+}
+
+/** The task's PRs that no linked agent's board row already draws (that row shows its PR with the
+ *  agent), so a PR is never listed twice in one task. */
+export function prsBesideAgents<P extends { repo: string; number: number }>(t: { agents: Pick<TaskAgentLink, "repo" | "branch">[]; prs: P[] }, rows: { repo: string; branch: string; prNumber?: number }[]): P[] {
+  const drawn = new Set(t.agents.flatMap((a) => {
+    const r = agentRow(a, rows);
+    return r?.prNumber ? [`${r.repo}#${r.prNumber}`] : [];
+  }));
+  return t.prs.filter((p) => !drawn.has(`${p.repo}#${p.number}`));
+}
+
 /** The detail page of a task. */
 export const taskPath = (id: number): string => `/tasks/${id}`;
 export { taskRef };

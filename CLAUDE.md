@@ -1334,7 +1334,7 @@ repo, owner) and Show done live in the URL; finished = shown `done` or `closed w
 done task that awaits its PR still shows. It reads open tasks AND `status=done` (two reads, so old
 done tasks never push an open one past the server's limit), every 10 s and whenever the board's rows
 change. `/tasks/<id>`: text, note, report, agents, PRs, status, Mark done (the delivery rule), Reopen,
-link and unlink. New task opens the Ask box, the ONE task entry (task-first §14): the chat composer and attachments only; a send is a `[new task]` message (`newTaskMessage`) and the agent picks repo, kind and owner, or asks.
+link and unlink. New task opens the Ask box, the ONE task entry (task-first §15): the chat composer and attachments only; a send is a `[new task]` message (`newTaskMessage`) and the agent picks repo, kind and owner, or asks.
 **Tasks from user messages** (§13): `orca spawn` / `orca task add` in a wake the user's message
 started link the task to that message (`source`: `queued_message` ids + wake run id, a hidden marker
 line in `task.text`, no schema change; `shared/taskSource.ts`, `server/taskSource.ts`), and a spawn's

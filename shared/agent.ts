@@ -23,6 +23,10 @@ export type AgentStep = {
   /** Tool call id (`tool_use.id`, Codex item id, Cursor call id). A result carries the id of the
    *  call it answers; matching falls back to call order when a provider gives none. */
   id?: string;
+  /** `message`: the `queued_message` row this steered message was claimed from (shared/yield.ts
+   *  `steer`), so a task made later in the same wake can count it as a user message of that wake
+   *  (server/orchestrator.ts `wakeInfo`). */
+  messageId?: number;
   /** Tool name, when kind is "tool". */
   name?: string;
   /** Prose, for text/thinking. (Rows written before content parts also carried a pre-rendered tool

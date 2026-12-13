@@ -87,13 +87,15 @@ export function yieldHookSettings(command: readonly string[]): { hooks: Record<s
 
 /** What the model reads when a user message is steered into its run (PostToolUse
  *  `additionalContext`). Claude Code adds it to the conversation after the tool result, and the
- *  model reads it on its next request in the same turn. */
-export function steerContext(text: string): string {
+ *  model reads it on its next request in the same turn. `id`: the queued row's id, so a task this
+ *  turn makes later (`orca spawn` / `orca task add --source`) can name this exact message. */
+export function steerContext(text: string, id?: number): string {
   return [
     "Orca: the user sent you a new message while you work. Orca took it off the queue, so it does not come again. The message:",
     "<user-message>",
     text,
     "</user-message>",
+    ...(id !== undefined ? [`Message id of this user message (for --source): #${id}.`] : []),
     "Decide now:",
     "- A question or a small note: answer it briefly in your next text reply, then continue your current work.",
     "- It changes or replaces your current work: switch to what the user asks now.",
@@ -112,13 +114,14 @@ export function steerableIndex(run: { action?: string; queue?: false; toAgent: b
 }
 
 /** The hook's answer for a steer: only on PostToolUse (the tool already ran; nothing is denied). Pure. */
-export function steerHookOutput(text: string): Record<string, unknown> {
-  return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: steerContext(text) } };
+export function steerHookOutput(text: string, id?: number): Record<string, unknown> {
+  return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: steerContext(text, id) } };
 }
 
 /** The step a steered message is in the run's transcript: the chat draws it as the user's bubble
- *  inside the running turn. */
-export const steerStep = (text: string, at = Date.now()): AgentStep => ({ at, kind: "message", text });
+ *  inside the running turn. `id`: the `queued_message` row it was claimed from (server/orchestrator.ts
+ *  `wakeInfo` reads it back to count the message as this wake's own). */
+export const steerStep = (text: string, id?: number, at = Date.now()): AgentStep => ({ at, kind: "message", text, ...(id !== undefined ? { messageId: id } : {}) });
 
 /** One part of a turn's steps, split at each steered message: the work before it, then the message
  *  and the agent's text right after it (its short answer, up to the next tool call or thinking).

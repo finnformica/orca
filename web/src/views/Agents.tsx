@@ -17,7 +17,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ThreadChips, useThreadSources } from "@/components/SourceChip";
 import { useAtom, useAtomValue } from "jotai";
-import { ArrowDown, ChevronDown, GitPullRequest, ListFilter, Loader2, Search, X } from "lucide-react";
+import { ArrowDown, ChevronDown, ListFilter, Loader2, Search, X } from "lucide-react";
 import { agentQueryAtom, instanceScopeAtom, repoFilterAtom } from "@/lib/atoms";
 import { navigate, useSearch } from "@/lib/route";
 import { oneOf, persistedKey, readPersisted, usePersisted, writePersisted } from "@/lib/persisted";
@@ -28,7 +28,7 @@ import { BottomSheet } from "@/components/BottomSheet";
 import { actionFailed } from "@/lib/notificationStore";
 import { instanceChoices, modelFor, refresh, setHidden, thisInstance, useRepos, useReposLoaded, useWorkstreams, useWorkstreamsLoaded, type Row } from "../store";
 import {
-  DEFAULT_LIST_FILTER, detailPath, hiddenCount, hiddenLabel, hiddenState, toggleHidden, NO_QUICK_FILTER, QUICK_GROUPS, SORT_LABELS, applyQuickFilter, attentionReasons, dropStaleRepos, filterRows, prPill,
+  DEFAULT_LIST_FILTER, detailPath, hiddenCount, hiddenLabel, hiddenState, toggleHidden, NO_QUICK_FILTER, QUICK_GROUPS, SORT_LABELS, applyQuickFilter, attentionReasons, dropStaleRepos, filterRows,
   LIST_ITEM_GAP_PX, NO_FOLD, browserKillLabel, listColumns, listLayout, modelBadge, notMergedCount, parseQuickFilter, promptInstruction, quickActive, quickCount, quickFilterQuery, quickGroupActive, clearQuickGroup, rowInstance, rowTone, sortRows, sublineDots, sublineOverflow, toggleNotMerged, toggleQuick,
   type ListColumn, type ListFold, type ListSort, type ListWidths, type QuickFilter, type QuickGroup, type RowTone, type SublineSepItem,
 } from "../workstream";
@@ -42,7 +42,11 @@ import { useSummary, useTerminalOpen } from "@/lib/workstreamHooks";
 import { QuickActionButtons, WorkstreamActions } from "./WorkstreamActions";
 import { PreviewCell, PrPreviewInline } from "./PreviewControl";
 import { ReviewCluster } from "./Review";
-import { StatusDuration, StatusHoverCard } from "./StatusCard";
+import { StatusDuration } from "./StatusCard";
+import { PrNumberLink, StatePill, StatusLabel, TaskLinks, TasksToggle } from "./AgentParts";
+import { useTasksByAgent } from "@/lib/useTasks";
+import { agentKey } from "@/lib/taskView";
+import type { TaskView } from "../../../shared/tasks";
 import { VerifiedBadge } from "./VerifiedButton";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -116,6 +120,7 @@ function AgentsList() {
   const cols = listColumns(fold);
   // A phone, or a list too narrow for the grid (the docked panel open): rows stack, no column header.
   const stacked = narrow || fold.stacked;
+  const byAgent = useTasksByAgent(); // each row's tasks, from the Tasks page's one query
   const sectionRef = useRef<HTMLElement>(null);
   const pull = usePullToRefresh(sectionRef, refresh, narrow); // a phone: pull down from the top to refresh
   return (
@@ -140,7 +145,7 @@ function AgentsList() {
             No agents match.
             <Button size="sm" variant="outline" onClick={clear}>Clear filters</Button>
           </div>
-        ) : visible.map((r) => <AgentRow key={r.repo + r.branch} row={r} fold={fold} stacked={stacked} />)}
+        ) : visible.map((r) => <AgentRowWithTasks key={r.repo + r.branch} row={r} fold={fold} stacked={stacked} tasks={byAgent.get(agentKey(r.repo, r.branch))} />)}
       </div>
     </section>
   );
@@ -482,8 +487,8 @@ function ListHeader({ cols }: { cols: ListColumn[] }) {
   );
 }
 
-export const TONE_DOT: Record<RowTone, DotTone> = { running: "building", failed: "error", attention: "warning", ready: "ready", neutral: "neutral" };
-export const TONE_LABEL: Record<RowTone, string> = { running: "Running", failed: "Error", attention: "Needs you", ready: "Ready", neutral: "Idle" };
+/** The tone maps live with the shared agent parts (AgentParts.tsx); re-exported for old imports. */
+export { TONE_DOT, TONE_LABEL } from "./AgentParts";
 
 /** The agent page a row opens (pure, in workstream.ts; re-exported for the views that import it here). */
 export { detailPath };
@@ -507,9 +512,27 @@ export function latestInstruction(row: Row): string {
   return (text || "").replace(/\s+/g, " ").trim();
 }
 
-export function AgentRow({ row, fold = NO_FOLD, stacked = false }: { row: Row; fold?: ListFold; stacked?: boolean }) {
+/** A row and, when opened, the tasks its agent works on (task_agent links), under it. Open is per
+ *  row and per browser tab only: a list of tasks is a peek, not a view to keep. */
+function AgentRowWithTasks({ row, fold, stacked, tasks = NO_TASKS }: { row: Row; fold: ListFold; stacked: boolean; tasks?: TaskView[] }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const toggle = <TasksToggle count={tasks.length} open={open} onToggle={() => setOpen((o) => !o)} controls={id} />;
+  return (
+    <>
+      <AgentRow row={row} fold={fold} stacked={stacked} tasksToggle={toggle} />
+      {open && tasks.length > 0 && (
+        <div id={id} role="row" data-slot="row-tasks" data-branch={row.branch} className="bg-background/60 border-b px-4 py-2.5 pl-10 last:border-b-0">
+          <div role="cell"><TaskLinks tasks={tasks} /></div>
+        </div>
+      )}
+    </>
+  );
+}
+const NO_TASKS: TaskView[] = [];
+
+export function AgentRow({ row, fold = NO_FOLD, stacked = false, tasksToggle }: { row: Row; fold?: ListFold; stacked?: boolean; tasksToggle?: ReactNode }) {
   const isDone = row.lane === "DONE";
-  const pill = prPill(row);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const [terminalOpen, setTerminalOpen] = useTerminalOpen(row); // "New chat" pops its conversation open on arrival
@@ -565,8 +588,8 @@ export function AgentRow({ row, fold = NO_FOLD, stacked = false }: { row: Row; f
   if (hiddenLabel(row.hiddenUntil)) signals.unshift({ key: "hidden", sep: "none", part: "signals", node: <HiddenBadge row={row} /> });
   // The PR cell's pill and number; the folded checks join them, or all of it joins the subline.
   const prItems: SublineItem[] = [];
-  const prLink = row.prNumber && <a href={row.prUrl} target="_blank" rel="noreferrer" data-slot="pr-link" className="text-muted-foreground hover:text-foreground inline-flex shrink-0 items-center gap-0.5 font-mono text-xs"><GitPullRequest className="size-3.5" />{row.prNumber}</a>;
-  prItems.push({ key: "state", sep: "none", part: "pr", node: pill.tooltip ? <Tip label={pill.tooltip}><Pill tone={pill.tone} slot="state-pill">{pill.label}</Pill></Tip> : <Pill tone={pill.tone} slot="state-pill">{pill.label}</Pill> });
+  const prLink = row.prNumber && <PrNumberLink row={row} />;
+  prItems.push({ key: "state", sep: "none", part: "pr", node: <StatePill row={row} /> });
   if (prLink) prItems.push({ key: "pr", sep: "none", part: "pr", node: prLink });
   if (fold.pr) prItems.push(...signals);
   // The stacked (phone) row's own meta line — branch/model/PR/preview/diffstat/instance — dot-joined
@@ -602,7 +625,7 @@ export function AgentRow({ row, fold = NO_FOLD, stacked = false }: { row: Row; f
     >
       <div className="min-w-0 flex-1 space-y-1.5">
         <div role="cell" className="flex min-w-0 items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1.5"><RepoBadge repo={row.repo} /><span className="min-w-0 truncate font-medium">{row.title}</span><VerifiedBadge row={row} /></span>
+          <span className="flex min-w-0 items-center gap-1.5"><RepoBadge repo={row.repo} /><span className="min-w-0 truncate font-medium">{row.title}</span><VerifiedBadge row={row} />{tasksToggle}</span>
           {/* No elapsed/duration here (StatusDuration): a stacked row is tight on width, and the
               dot + label alone already say what the status card explains in full on hover/tap. */}
           <StatusLabel row={row} tone={tone} />
@@ -619,7 +642,7 @@ export function AgentRow({ row, fold = NO_FOLD, stacked = false }: { row: Row; f
         {/* No description lines here (the orchestrator's plan, a grant): a stacked row keeps its chips only. */}
         {!isDone && <UpkeepNote upkeep={row.upkeep} running={row.agentStatus === "running"} />}
         <div role="cell" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
-          {pill.tooltip ? <Tip label={pill.tooltip}><Pill tone={pill.tone} slot="state-pill">{pill.label}</Pill></Tip> : <Pill tone={pill.tone} slot="state-pill">{pill.label}</Pill>}
+          <StatePill row={row} />
           {/* No auto-merge badge here either: the state pill just above already reads "Auto-merge". */}
           {row.prNumber && !isDone && <ConditionBadges row={row} showAutoMerge={false} />}
           {row.prNumber && !isDone && <ReviewCluster row={row} />}
@@ -646,7 +669,7 @@ export function AgentRow({ row, fold = NO_FOLD, stacked = false }: { row: Row; f
       className={`${GRID} hover:bg-accent/40 focus-visible:bg-accent/40 h-14 border-b md:[content-visibility:auto] md:[contain-intrinsic-size:auto_56px] text-sm outline-none last:border-b-0 ${to ? "cursor-pointer" : ""}`}
     >
       <div role="cell" className="min-w-0">
-        <div className="flex min-w-0 items-center gap-1.5"><RepoBadge repo={row.repo} /><span className="min-w-0 truncate font-medium">{row.title}</span><VerifiedBadge row={row} /></div>
+        <div className="flex min-w-0 items-center gap-1.5"><RepoBadge repo={row.repo} /><span className="min-w-0 truncate font-medium">{row.title}</span><VerifiedBadge row={row} />{tasksToggle}</div>
         <Subline className={`mt-1 ${SIGNALS}`} items={[
           // A folded column leads the subline: the status label, then the PR with its checks. The
           // elapsed time/duration does NOT fold with it: the status hover card shows it beside its header.
@@ -778,18 +801,6 @@ function SublineMore({ items }: { items: SublineItem[] }) {
         </ul>
       </PopoverContent>
     </Popover>
-  );
-}
-
-/** The dot + label alone — the part of the status cell worth keeping once space is tight. Split out
- *  of RunStatus so a folded subline shows this without the elapsed time (StatusDuration), which the
- *  status hover card then shows instead. */
-function StatusLabel({ row, tone }: { row: Row; tone: RowTone }) {
-  return (
-    <StatusHoverCard row={row}>
-      {tone === "running" ? <Loader2 data-slot="run-spinner" aria-hidden="true" className="text-geist-amber size-3 shrink-0 animate-spin" /> : <StatusDot tone={TONE_DOT[tone]} />}
-      <span data-tone={tone} className="truncate font-medium">{TONE_LABEL[tone]}</span>
-    </StatusHoverCard>
   );
 }
 

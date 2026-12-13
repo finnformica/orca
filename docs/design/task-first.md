@@ -303,7 +303,43 @@ message with `--source <id>` when the wake holds several; a change to work that 
 `orca send --task <id>`. The ids of the user's messages follow `## From the user`. The Chief of
 Staff's role text is a database row (Settings > Agents), so the rule rides each wake instead.
 
-## 14. One task entry: the Ask box
+## 14. Tasks and agents views (phase 2, second part)
+
+Finn's words (2026-12-13): "the agent view now needs updating to accomodate the list of tasks, it
+would be great to see an expand of the tasks that its working on, vice-versa, the UI of the agents
+likely needs to be pulled across to tasks since its customised around it, but also made a little
+more generic (i.e i like the preview link and CI status and other related things)".
+
+**One set of parts.** `web/src/views/AgentParts.tsx` holds the parts of an agent that both views
+draw. Each part takes a board row (store `Row`):
+
+- `StatusLabel`: the live agent state (a spinner while it runs, else a dot), with the status card.
+- `StatePill`: the PR state (`prPill`), "Auto-merge" for GitHub auto-merge or the merge queue.
+- `PrNumberLink`: the PR number, to GitHub.
+- `MergeMarkBadge`: "Merge when green" when the state pill does not show the mark (a red PR).
+- `PrSignals`: state, number, merge mark, the condition badges (CI, conflicts) and the preview link.
+- `ReportLine`: the last report as one line (`agentReportLine`: an error first, else the live run's
+  outcome, else the newest finished turn's, so a restarted bridge still shows it).
+- `AgentSignals`: `StatusLabel`, `PrSignals` and `ReportLine` as one block.
+- `TasksToggle` and `TaskLinks`: an agent's tasks, as id, title and shown state, each a link.
+
+The Agents rows use `StatusLabel`, `StatePill` and `PrNumberLink` from there. No view keeps a copy.
+
+**Agents to tasks.** One tasks query (`lib/useTasks.ts`, the Tasks page's own) feeds the Agents list
+and the agent page. `tasksByAgent` (`lib/taskView.ts`) groups the tasks by session (`agentKey`), in
+page order. An Agents row with a task shows a toggle (the count and a chevron) beside its title. A
+click opens a panel under the row with `TaskLinks`. The toggle never opens the agent page. A row with
+no task has no toggle. The agent page's Details card has a Tasks field with the same list.
+
+**Tasks to agents.** A task row draws each linked worker with a board row as one `AgentSignals`
+line, led by the agent's chat link. A named agent or an errand has no board row: it stays a link in
+the meta line. A PR that a worker's line already shows is not listed again (`prsBesideAgents`). Any
+other PR with a board row gets `PrSignals`; with none, it keeps pr_state's word and the CI chip. A
+task's page draws `AgentSignals` under each worker in the Agents card, and `PrSignals` in the PRs card.
+
+No new endpoint and no schema change: the views read `/api/tasks` and the board's rows.
+
+## 15. One task entry: the Ask box
 
 Finn, 2026-12-13: the Ask box goes through the task form, and the task form is only the chat box with
 attachments. The agent decides the repo and the kind, or asks.
