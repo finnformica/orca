@@ -84,6 +84,22 @@ in the worktree. Orca records the result on the turn. The card shows **Verified*
 agent reports. With `features.followAutomation` on, one failure adds one fix-up run to the queue. If
 the fix-up run fails, Orca stops there. Thus the gate cannot loop.
 
+**Yield on a user message.** A message from you to a busy agent does not wait for the whole run.
+This applies to the Chief of Staff, a named agent (the Assistant) and a worker.
+
+1. Every Claude run has a `PreToolUse` and a `PostToolUse` hook (`bin/orca-yield-hook`).
+2. At each tool call, the hook asks the bridge (`POST /api/agent/yield`) if a message from you waits.
+3. If yes, the hook stops the turn (`continue: false`; a `PreToolUse` also denies the tool).
+4. The turn ends as a stopped turn. The worktree, the commits and the session stay, as with Stop.
+5. The queue starts the next run on the same conversation, with your message first.
+
+Only your own messages cause a yield: what you type in a chat, the quick-ask box or a board action.
+Messages from agents (`orca send`, `orca ask`), worker reports, Orca events, autofix and upkeep do
+not. A message from an outside sender with a grant below `full` does not. In each queue, your
+messages go ahead of the automated messages. A yield sends no notification. Codex and Cursor runs
+have no hook, so their messages wait for the run to end. To turn it off, set
+`yieldOnHumanMessage: false` in the app config.
+
 **Cleanup.** Approximately 10 minutes after a PR merges or closes, each instance reaps its own
 worktree for that PR. The instance stops the preview. It deletes the branch if the PR merged. It
 archives the card. Orca does not reap a worktree in these conditions:
