@@ -226,7 +226,8 @@ function AgentChatLink({ a, label, chat }: { a: TaskAgentLink; label: string; ch
         className={cn("bg-selected text-selected-foreground hover:text-foreground inline-flex h-5 max-w-56 min-w-0 items-center gap-1 rounded-full px-2 text-[12px]", a.archived && "opacity-60")}>
         <MessageSquare className="size-3 shrink-0" /><span className="truncate">{label}</span>{a.archived && <span className="shrink-0">· closed</span>}
       </button>
-      {open && <TerminalDialog row={row} open onClose={() => setOpen(false)} send={refuseSend} />}
+      {/* Always mounted, as on the Agents rows: closing calls dialog.close(), never an unmount of an open modal. */}
+      <TerminalDialog row={row} open={open} onClose={() => setOpen(false)} send={refuseSend} />
     </span>
   );
 }

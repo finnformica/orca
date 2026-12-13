@@ -179,7 +179,11 @@ describe("the Tasks page", () => {
     expect(link.textContent).toContain("errand t4");
     await click(link);
     expect(location.pathname).toBe("/"); // no navigation: neither the task nor an agent page
-    expect(await waitFor(() => document.querySelector<HTMLDialogElement>("dialog[open]"))).toBeTruthy();
+    const dialog = await waitFor(() => document.querySelector<HTMLDialogElement>("dialog[open]"));
+    expect(dialog.textContent).toContain("errand t4");
+    // ✕ closes the modal: no open <dialog> is left behind for the next test file.
+    await click(dialog.querySelector<HTMLElement>('button[aria-label="Close terminal"]')!);
+    expect(document.querySelector("dialog[open]")).toBeNull();
   });
 
   test("a load failure shows the error and Retry, never a blank page", async () => {
