@@ -524,7 +524,7 @@ test("S9: G then a letter goes to the page — and never also fires that letter'
 test("S10: every sidebar page shows its G chord — always-visible keycaps expanded, in the tooltip collapsed — and the palette's pages carry them", async () => {
   await mount("/");
   const items = () => [...document.querySelectorAll<HTMLElement>('nav[aria-label="Main"] button')];
-  const expected: [string, ShortcutId][] = [["Tasks", "goTasks"], ["Overview", "goOverview"], ["Agents", "goAgents"], ["Board", "goBoard"], ["Inbox", "goInbox"], ["Memory", "goMemory"], ["Previews", "goPreviews"], ["Integrations", "goIntegrations"], ["Handoffs", "goHandoffs"], ["Settings", "goSettings"]];
+  const expected: [string, ShortcutId][] = [["Overview", "goOverview"], ["Tasks", "goTasks"], ["Agents", "goAgents"], ["Board", "goBoard"], ["Inbox", "goInbox"], ["Memory", "goMemory"], ["Previews", "goPreviews"], ["Integrations", "goIntegrations"], ["Handoffs", "goHandoffs"], ["Settings", "goSettings"]];
   expect(items().map((b) => b.querySelector('[data-slot="nav-label"]')!.textContent)).toEqual(expected.map(([l]) => l));
   for (const [i, b] of items().entries()) {
     const id = expected[i]![1];
