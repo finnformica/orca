@@ -110,6 +110,11 @@ describe("tasks and agents, both ways (pure)", () => {
     expect(agentReportLine({ agentResult: "Pushed two commits.\nMore." })).toEqual({ text: "Pushed two commits.", error: false });
     expect(agentReportLine({ agentStatus: "error", agentError: "exit 1: tsc failed", agentResult: "old" })).toEqual({ text: "exit 1: tsc failed", error: true });
     expect(agentReportLine({ agentResult: "x".repeat(200) }, 20)!.text).toHaveLength(20);
+    // No live run (a restarted bridge): the newest finished turn's outcome, else its response.
+    const transcript = [{ finishedAt: 1, response: "Old." }, { finishedAt: 2, response: "raw", structured: { outcome: "Merged the fix." } }, { response: "" }];
+    expect(agentReportLine({ transcript })).toEqual({ text: "Merged the fix.", error: false });
+    expect(agentReportLine({ transcript: [{ finishedAt: 1, response: "Opened PR 12." }] })).toEqual({ text: "Opened PR 12.", error: false });
+    expect(agentReportLine({ transcript: [{ response: "▋ working" }] })).toBeUndefined(); // not finished
   });
 });
 

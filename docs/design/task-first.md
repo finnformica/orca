@@ -318,7 +318,8 @@ draw. Each part takes a board row (store `Row`):
 - `PrNumberLink`: the PR number, to GitHub.
 - `MergeMarkBadge`: "Merge when green" when the state pill does not show the mark (a red PR).
 - `PrSignals`: state, number, merge mark, the condition badges (CI, conflicts) and the preview link.
-- `ReportLine`: the last report as one line (`agentReportLine`: an error first, else the outcome).
+- `ReportLine`: the last report as one line (`agentReportLine`: an error first, else the live run's
+  outcome, else the newest finished turn's, so a restarted bridge still shows it).
 - `AgentSignals`: `StatusLabel`, `PrSignals` and `ReportLine` as one block.
 - `TasksToggle` and `TaskLinks`: an agent's tasks, as id, title and shown state, each a link.
 
