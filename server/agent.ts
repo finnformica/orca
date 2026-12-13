@@ -1442,9 +1442,9 @@ async function steer(runId: string, repo: string, branch: string, run: Parameter
     if (at < 0) return {};
     const m = await claimAt(repo, branch, queue[at]!.id, at, false);
     if (!m) return {}; // another claimer took it: it runs there
-    const written = await transcript.append(runId, [steerStep(m.instruction)]);
+    const written = await transcript.append(runId, [steerStep(m.instruction, m.id)]);
     if (written.length) bus.publish({ kind: "step", runId, repo, branch, steps: written });
-    return steerHookOutput(m.instruction);
+    return steerHookOutput(m.instruction, m.id);
   } catch (e) {
     db.logUnlessDown("orca: steer failed")(e);
     return {};

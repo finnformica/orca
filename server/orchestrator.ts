@@ -889,10 +889,17 @@ async function wakeOrigin(b: Blob, agent: string): Promise<TurnOrigin | undefine
   return turnOrigin({ runId: h.runId, messages: h.messages, ids: h.ids ?? [], agent });
 }
 
-/** The wake in flight with its messages and their rows, for a task's source. Undefined outside a wake. */
-function wakeInfo(b: Blob): WakeInfo | undefined {
+/** The wake in flight with its messages and their rows, for a task's source. A message steered into
+ *  this SAME run (shared/yield.ts `steer`) is not in `handling` — it was claimed after the wake
+ *  launched — but its transcript step carries the queued row's id (`messageId`), so it is added here
+ *  too: a task made after it (`orca spawn` / `orca task add` with no `--source`) counts it like any
+ *  other user message of the wake. Undefined outside a wake. */
+async function wakeInfo(b: Blob): Promise<WakeInfo | undefined> {
   const h = b.handling;
-  return h && h.instance === db.instanceName() ? { runId: h.runId, messages: h.messages, ids: h.ids ?? [] } : undefined;
+  if (!h || h.instance !== db.instanceName()) return undefined;
+  const steered = (await agent.runSteps(h.runId).catch(() => [])).filter((s) => s.kind === "message" && s.messageId !== undefined);
+  if (!steered.length) return { runId: h.runId, messages: h.messages, ids: h.ids ?? [] };
+  return { runId: h.runId, messages: [...h.messages, ...steered.map((s) => s.text ?? "")], ids: [...(h.ids ?? []), ...steered.map((s) => s.messageId!)] };
 }
 
 /** `orca spawn`'s tasks: link the new worker to each `--task`, or make one task for it, linked to the
@@ -1156,7 +1163,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
     }
     case "spawn": {
       // No --repo (or --errand): an errand for a task with no repo, branch or PR (shared/errands.ts).
-      if (args.repo === undefined || args.errand !== undefined) return spawnErrand(cfg, ag.name, args, await wakeOrigin(b, ag.name), restricted, wakeInfo(b));
+      if (args.repo === undefined || args.errand !== undefined) return spawnErrand(cfg, ag.name, args, await wakeOrigin(b, ag.name), restricted, await wakeInfo(b));
       const repo = repoNamed(cfg, args.repo);
       const brief = { objective: args.objective, output: args.output, boundaries: args.boundaries, context: args.context } as Record<string, string | undefined>;
       const problems = briefProblems(brief);
@@ -1169,7 +1176,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       const title = typeof args.title === "string" ? args.title : undefined;
       // The user message this wake started from (or `--source <id>` / `none`): the new task links to it,
       // and the brief carries the user's own words after the orchestrator's rewrite.
-      const source = await resolveSource(args, wakeInfo(b), ag.name);
+      const source = await resolveSource(args, await wakeInfo(b), ag.name);
       const userWords = source ? briefSourceSection(await sourceMessages(source).catch(() => [])) : "";
       const prompt = withAttachments(workerBrief(brief) + userWords, await attachArgs(args));
       // `--secret <name>[=VAR]` (repeatable): the value in this run's env only, checked before the launch.
@@ -1515,7 +1522,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
         if (spawnRefusal) throw new Error(spawnRefusal);
         return assignNew(cfg, ag.name, words, args, await wakeOrigin(b, ag.name), restricted);
       }
-      return taskTool(cfg, ag.name, words, args, wakeInfo(b));
+      return taskTool(cfg, ag.name, words, args, await wakeInfo(b));
     }
     case "agent": return agentVerb(cfg, ag, words, args);
     default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, task, ask, agent, handoff, cloudflare, slack, gmail, granola`);

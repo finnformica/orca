@@ -1,8 +1,10 @@
 // `orca spawn` and `orca send` with tasks (docs/design/task-first.md §10): a spawn with no --task makes
 // a task for its worker; --task links the worker to existing tasks and starts them; an unknown task
 // stops the spawn before anything launches. TS3–TS6 (§13): a task made in a wake that a user message
-// started links to that message, and a spawn's brief carries the user's own words. Same harness as orchestrator.test.ts: a real git scratch
-// repo, a fake `claude` on PATH, real Postgres and the fake `gh`.
+// started links to that message, and a spawn's brief carries the user's own words. TS7: a message
+// steered into the running wake (shared/yield.ts `steer`) counts as that wake's own user message too.
+// Same harness as orchestrator.test.ts: a real git scratch repo, a fake `claude` on PATH, real
+// Postgres and the fake `gh`.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
@@ -13,9 +15,11 @@ import * as agent from "../server/agent";
 import * as git from "../server/git";
 import * as orchestrator from "../server/orchestrator";
 import * as tasks from "../server/tasks";
+import * as transcript from "../server/transcript";
 import { taskTool } from "../server/taskTool";
 import type { TaskView } from "../shared/tasks";
 import type { OrcaConfig } from "../server/config";
+import { steerStep } from "../shared/yield";
 import { ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, WORKER_EVENT_MARKER } from "../web/src/workstream";
 import { installFakeGh, makeScratchRepo, setPrListFixture } from "./helpers";
 import { freshSchema, type TestDb } from "./pg";
@@ -189,4 +193,26 @@ test("TS6: --source names another message, --source none and --no-source turn it
   expect(out).toContain(`from the user's message #${now}`);
   expect((await tasks.get(4))!.source).toMatchObject({ messageIds: [now], wakeRunId: "wake-1" });
   await idle();
+});
+
+test("TS7: a message steered into the running wake is this wake's source too, named or not", async () => {
+  // The wake's own messages are a worker report only (not the user's words) — as a message steered
+  // in mid-turn (shared/yield.ts `steer`) finds it: it never was in `handling` at launch.
+  const report = `${WORKER_EVENT_MARKER} r/other "Other" — done\nOutcome: Done.`;
+  await inWake([report], [await queued(report)]);
+  const ask = "show me a diagram of the merge queue";
+  const id = await queued(ask);
+  // The hook claims it off the queue and records it as a `message` step carrying its id
+  // (server/agent.ts `steer`, shared/yield.ts `steerStep`) — simulated here with no live agent.
+  await transcript.append("wake-1", [steerStep(ask, id)]);
+
+  // No --source: the steered message is read back as this wake's own user message.
+  const out = await orchestrator.tool(cfg(), "spawn", brief);
+  expect(out).toContain(`New task t1 from the user's message #${id}.`);
+  expect((await tasks.get(1))!.source).toMatchObject({ messageIds: [id], wakeRunId: "wake-1", agent: "chief" });
+  await idle();
+
+  // --source names it explicitly, as the agent reads its id from the hook's injected context.
+  await orchestrator.tool(cfg(), "task", { _: ["add"], title: "Named by id", source: String(id) });
+  expect((await tasks.get(2))!.source).toMatchObject({ messageIds: [id], wakeRunId: "wake-1" });
 });

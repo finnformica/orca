@@ -43,15 +43,23 @@ describe("the steer rules", () => {
     expect(out.continue).toBeUndefined();
     expect(out.hookSpecificOutput).toEqual({ hookEventName: "PostToolUse", additionalContext: steerContext("what is 2+2?") });
     expect(out.hookSpecificOutput.additionalContext).toContain("<user-message>\nwhat is 2+2?\n</user-message>");
+    expect(out.hookSpecificOutput.additionalContext).not.toContain("Message id");
+  });
+  test("the hook output names the message's id (for --source), when it has one", () => {
+    const out = steerHookOutput("show a diagram", 42) as { hookSpecificOutput: { additionalContext: string } };
+    expect(out.hookSpecificOutput.additionalContext).toContain("Message id of this user message (for --source): #42.");
+    expect(out.hookSpecificOutput.additionalContext).toBe(steerContext("show a diagram", 42));
   });
   test("steerSegments: the work before, the message and its short answer, then the rest", () => {
     const tool: AgentStep = { at: 1, kind: "tool", name: "Bash", input: { command: "ls" } };
-    const steps: AgentStep[] = [tool, steerStep("2+2?", 2), { at: 3, kind: "text", text: "4." }, { ...tool, at: 4 }, { at: 5, kind: "text", text: "Done." }];
+    const steps: AgentStep[] = [tool, steerStep("2+2?", 7, 2), { at: 3, kind: "text", text: "4." }, { ...tool, at: 4 }, { at: 5, kind: "text", text: "Done." }];
     expect(steerSegments(steps)).toEqual([
       { work: [tool], message: "2+2?", at: 2, reply: "4." },
       { work: [{ ...tool, at: 4 }, { at: 5, kind: "text", text: "Done." }] },
     ]);
     expect(steerSegments([tool])).toEqual([{ work: [tool] }]);
+    expect(steerStep("2+2?", 7, 2)).toMatchObject({ at: 2, kind: "message", text: "2+2?", messageId: 7 });
+    expect(steerStep("no id", undefined, 2).messageId).toBeUndefined();
   });
   test("the orchestrator's chat keeps a worker-woken turn with a steered message in the open", () => {
     const report = { source: "agents" as const, instruction: "[worker finished] web/x — done", startedAt: 1 };
@@ -117,14 +125,15 @@ printf '%s' '{"type":"result","subtype":"success","is_error":false,"result":"## 
     await writeFile(hold, "");
     const { branch, worktreePath } = await verbs.createWorkstream(cfg(), cfg().repos[0]!, { prompt: "add a cache", model: "claude-opus-5-5" });
     const runId = agent.status(worktreePath).runId!;
-    await db.queueMessage({ repo: "r", branch, worktreePath, instruction: "what is 2+2?", attachments: [] });
+    const queued = await db.queueMessage({ repo: "r", branch, worktreePath, instruction: "what is 2+2?", attachments: [] });
     // A PreToolUse does nothing in steer mode: the tool goes ahead and the message waits.
     expect(await agent.yieldCheck(runId, "PreToolUse", "steer")).toEqual({});
     expect(await db.queuedMessages("r", branch)).toHaveLength(1);
-    // The PostToolUse delivers it: the hook output carries it, the queue row is claimed.
-    expect(await agent.yieldCheck(runId, "PostToolUse", "steer")).toEqual(steerHookOutput("what is 2+2?"));
+    // The PostToolUse delivers it: the hook output carries it (with its message id, for --source) and
+    // the queue row is claimed.
+    expect(await agent.yieldCheck(runId, "PostToolUse", "steer")).toEqual(steerHookOutput("what is 2+2?", queued.id));
     expect(await db.queuedMessages("r", branch)).toEqual([]);
-    expect((await agent.runSteps(runId)).filter((s) => s.kind === "message").map((s) => s.text)).toEqual(["what is 2+2?"]);
+    expect((await agent.runSteps(runId)).filter((s) => s.kind === "message")).toEqual([expect.objectContaining({ text: "what is 2+2?", messageId: queued.id })]);
     // Nothing else waits: the next tool call gets {}.
     expect(await agent.yieldCheck(runId, "PostToolUse", "steer")).toEqual({});
     await rm(hold);
