@@ -5273,3 +5273,17 @@ export function listContinuation(value: string, start: number, end: number): { t
   const text = value.slice(0, start) + "\n" + next + after + value.slice(lineEnd);
   return { text, caret: start + 1 + next.length };
 }
+
+/** An agent's last report as one line (views/AgentParts.tsx `ReportLine`, on the Tasks page): a run
+ *  error first, else the live run's outcome or result, else the newest finished turn's (a restarted
+ *  bridge has no live run, the transcript stays). Undefined while nothing finished. The first
+ *  readable line only (`firstLine`), so markdown never leaks into a row. */
+export function agentReportLine(row: {
+  agentStatus?: string; agentError?: string; agentOutcome?: { outcome: string }; agentResult?: string;
+  transcript?: { finishedAt?: number; response?: string; structured?: { outcome: string } }[];
+}, max = 140): { text: string; error: boolean } | undefined {
+  if (row.agentStatus === "error" && row.agentError?.trim()) return { text: firstLine(row.agentError, max), error: true };
+  const turn = row.transcript?.slice().reverse().find((t) => t.finishedAt);
+  const text = firstLine(row.agentOutcome?.outcome || row.agentResult || turn?.structured?.outcome || turn?.response || "", max);
+  return text ? { text, error: false } : undefined;
+}

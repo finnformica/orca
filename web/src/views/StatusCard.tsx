@@ -8,7 +8,7 @@ import { StatusDot } from "@/components/console";
 import { cn } from "@/lib/utils";
 import { addressPr, modelFor, useCachedReviewDigest, type Row } from "../store";
 import { formatDuration, formatElapsed, modelBadge, rowDuration, rowStatus } from "../workstream";
-import { TONE_DOT, TONE_LABEL } from "./Agents";
+import { TONE_DOT, TONE_LABEL } from "./AgentParts";
 
 /** The agent status chip's hover card (Agents list, board card, agent page): WHY the status is what
  *  it is, line by line from `rowStatus` — the same derivation the label comes from — plus the one
