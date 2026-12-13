@@ -1315,6 +1315,16 @@ task with an open PR is "awaiting delivery". `orca task done` needs a delivery r
 `--report` or `--no-pr`). `orca spawn` with no `--task` makes a task; `spawn` / `send --task <id>`
 link the worker. A task's PRs include the PRs of its live agents' branches (open, or settled after
 the task was made). `task list|show` read (ask); other subcommands need work. No Tasks page yet.
+**Errands** (phase 3, `shared/errands.ts`, `server/errands.ts`): a session for ONE non-code task with
+no repo, branch or PR. A `workstream` row under the reserved repo `@errand`, branch `t<id>` (no
+schema change), cwd `<state dir>/errands/t<id>`. `orca spawn` with no `--repo` and a `--task` (or a
+`--kind research|review|deploy|ops`, which makes the task) starts one; `orca send --task <id>`
+resumes it or queues; `orca queue --task <id>`; `orca task assign <id> --new` briefs one from the
+task. It launches through `agent.runAgent` (same MCP lockdown, yield hook, cgroup, secret masking),
+permission = `orchestratorShell` (scoped under an outside grant), no check gate. It reports to the
+chief like a worker; autoPr, the push read, the merge queue, upkeep and cleanup skip it. index.ts's
+queued launcher sends `@errand` messages to `errands.launchQueued`. The task API's agent links carry
+`chat` (`/api/turns?repo=…&branch=…`); `orca board` lists errands.
 
 ## Agent memory (`orca memory`, `orca wake`, the Memory page)
 

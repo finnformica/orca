@@ -36,7 +36,9 @@ import * as scheduledWake from "./scheduledWake";
 import * as agents from "./agents";
 import * as tasks from "./tasks";
 import { taskTool } from "./taskTool";
-import { taskIds, taskRef } from "../shared/tasks";
+import { parseTaskId, parseTaskKind, taskIds, taskRef } from "../shared/tasks";
+import * as errands from "./errands";
+import { ERRAND_REPO, errandBranch, errandBriefFromTask, errandTaskId } from "../shared/errands";
 import { selfServer } from "./servers";
 import { stateDir } from "./state";
 import { API_PORT } from "./ports";
@@ -52,7 +54,7 @@ import * as policy from "./integrations/policy";
 import { featuresOf, runLimits, runsHere, type OrcaConfig, type RepoConfig } from "./config";
 import {
   MODEL_LADDER, NO_REPLY_PLACEHOLDER, ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, boardText, briefProblems, continuation, isUserMessage, isWorkerProblem, wakeFromUser, onlyCleanReports,
-  checkLine, handoffRef, joinMessages, ladderStep, mergedPrIsHistory, nextFailStreak, orchStatusText, orchStatusUpdate, verifiedMark, verifiedState, orchestratorPrompt, sessionHint, sweepText, textOrPlaceholder, turnSource, wakeExitReason, wakeProgress, wakeStoppedLine, withAttachments, workerBrief, workerEvent,
+  checkLine, handoffRef, joinMessages, ladderStep, mergedPrIsHistory, nextFailStreak, orchStatusText, orchStatusUpdate, verifiedMark, verifiedState, orchestratorPrompt, sessionHint, sweepText, textOrPlaceholder, turnSource, wakeExitReason, wakeProgress, wakeStoppedLine, withAttachments, workerBrief, workerEvent, titleFromPrompt,
   hiddenNote, machineText, originQuote, parseHideFor, turnOrigin, type BoardRow, type FailStreak, type MachineReport, type OrchStatus, type VerifiedMark, type WakeExit,
 } from "../web/src/workstream";
 import { activityLines, type AgentTurn, type TurnOrigin } from "../shared/agent";
@@ -384,9 +386,11 @@ export async function onRunFinished(cfg: OrcaConfig, run: agent.RunFinished): Pr
   const failed = run.status === "error" || run.check?.ok === false;
   const step = await ladder(cfg, repo, branch, e, counted ? failed : undefined, run.options.model, run.continued); // counted even when an autofix takes over
   if (run.continued) return; // a queued follow-up (an autofix) took over — not idle yet
-  const opened = await autoPr(cfg, repo, branch, run);
+  // An errand (shared/errands.ts) has no branch to push and no PR to open: it reports, nothing more.
+  const errand = repo === ERRAND_REPO;
+  const opened = errand ? undefined : await autoPr(cfg, repo, branch, run);
   // After autoPr, which pushes: what is still only on this disk (a push that died with the run).
-  const unpushed = await git.unpushedHere(run.cwd);
+  const unpushed = errand ? undefined : await git.unpushedHere(run.cwd);
   const text = workerEvent({
     repo, branch, title: e.title as string | undefined, runId: run.runId, status: run.status,
     outcome: run.structured, response: run.result, check: run.check, denied: run.meta?.permissionDenials, unpushed, stop: run.exit.stop,
@@ -736,6 +740,21 @@ export async function board(cfg: OrcaConfig): Promise<BoardRow[]> {
       });
     }
   }
+  // Errands (shared/errands.ts): a task's session with no repo, branch or PR, as `@errand/t<id>`.
+  const errandRows = await db.enrichment(ERRAND_REPO).catch(() => ({} as Record<string, db.Fields>));
+  for (const [branch, e] of Object.entries(errandRows)) {
+    const id = errandTaskId(branch);
+    if (id === undefined) continue;
+    const cwd = errands.dir(id);
+    const run = agent.status(cwd);
+    rows.push({
+      repo: ERRAND_REPO, branch, title: e.title as string | undefined, worktreePath: cwd,
+      agent: agent.isRunning(cwd) ? "running" : run?.status ?? "idle", orchestrated: Boolean(e.orchestrated),
+      last: run?.structured?.outcome ?? run?.error,
+      instance: several ? (e.errandInstance as string | undefined) : undefined,
+      status: e.orchStatus as OrchStatus | undefined, hiddenUntil: e.hiddenUntil as number | undefined,
+    });
+  }
   return rows;
 }
 
@@ -881,6 +900,53 @@ async function linkSpawnTasks(ids: number[], w: { repo: string; branch: string; 
   } catch (e) {
     return ` No task link (${db.errorText(e)}).`;
   }
+}
+
+/** `orca spawn` with no --repo (or with --errand): an errand session for ONE task (shared/errands.ts).
+ *  `--task <id>` names the task; without it a `--kind research|review|deploy|ops` makes one, owned by
+ *  the caller. The brief and the model are required, as for a worker. Runs on this instance. */
+async function spawnErrand(cfg: OrcaConfig, agentName: string, args: ToolArgs, origin: TurnOrigin | undefined, restricted: db.Fields): Promise<string> {
+  const ids = taskIds(args.task);
+  const kind = args.kind === undefined ? undefined : parseTaskKind(args.kind);
+  if (!ids.length && !kind) {
+    throw new Error(`--repo must be one of: ${cfg.repos.map((r) => r.name).join(", ")}. For work with no repo (an errand), give --task <id> or --kind research|review|deploy|ops`);
+  }
+  if (ids.length > 1) throw new Error("an errand works on ONE task: give one --task <id>");
+  if (args.kind !== undefined && !kind) throw new Error("--kind must be research, review, deploy or ops");
+  if (!ids.length && kind === "code") throw new Error("a code task needs a repo: orca spawn --repo <repo> …");
+  if (typeof args.on === "string" && args.on && args.on !== db.instanceName()) throw new Error(`an errand runs on this instance (${db.instanceName()}): leave out --on`);
+  const brief = { objective: args.objective, output: args.output, boundaries: args.boundaries, context: args.context } as Record<string, string | undefined>;
+  const problems = briefProblems(brief);
+  if (problems.length) throw new Error(`${problems.join("; ")}. A worker knows only its brief.`);
+  if (typeof args.model !== "string" || !providerOfModel(args.model)) {
+    throw new Error(`--model is required (${args.model ? `"${args.model}" is not a model` : "choose from the ladder"}): ${MODEL_LADDER.map((m) => m.id).join(", ")}`);
+  }
+  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
+  const prompt = withAttachments(workerBrief(brief), await attachArgs(args));
+  const secretEnv = secrets.secretSpecs(args.secret);
+  const given = secretEnv.length ? ` Its env has ${(await secrets.checkSpecs(secretEnv)).join(", ")}.` : "";
+  await tasks.mustExist(ids);
+  const made = ids.length ? undefined
+    : await tasks.create({ title: title ?? titleFromPrompt(brief.objective ?? ""), text: brief.objective ?? "", kind, owner: agentName, status: "in_progress", origin: "agent" });
+  const id = ids[0] ?? made!.id;
+  const r = await errands.start(cfg, id, { prompt, model: String(args.model), ...(title ? { title } : {}), fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}`, ...(secretEnv.length ? { secrets: secretEnv } : {}) });
+  return `Spawned errand ${ERRAND_REPO}/${r.branch} "${r.title}" for ${taskRef(id)}${made ? " (new task)" : ""}, in ${r.cwd}: no repo, branch or PR.${given} Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
+}
+
+/** `orca task assign <id> --new [--model m] [--to <agent>]`: an errand for a non-code task, briefed
+ *  from the task itself (errandBriefFromTask). The same checks as `orca spawn`. */
+async function assignNew(cfg: OrcaConfig, agentName: string, words: string[], args: ToolArgs, origin: TurnOrigin | undefined, restricted: db.Fields): Promise<string> {
+  const id = parseTaskId(words[1]) ?? parseTaskId(args.new);
+  if (id === undefined) throw new Error("usage: orca task assign <id> --new [--model <id>] [--to <agent>]");
+  const t = await tasks.get(id);
+  if (!t) throw new Error(`no task ${taskRef(id)} (orca task list)`);
+  const model = typeof args.model === "string" && args.model ? args.model : MODEL_LADDER.find((m) => /DEFAULT/.test(m.when))!.id;
+  if (!providerOfModel(model)) throw new Error(`"${model}" is not a model: ${MODEL_LADDER.map((m) => m.id).join(", ")}`);
+  const to = typeof args.to === "string" && args.to.trim() ? args.to.trim() : undefined;
+  if (to || !t.owner) await tasks.update(id, { owner: to ?? agentName });
+  const brief = errandBriefFromTask(t);
+  const r = await errands.start(cfg, id, { prompt: workerBrief(brief), model, fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}` });
+  return `Assigned ${taskRef(id)} "${t.title}" to a new errand ${ERRAND_REPO}/${r.branch} on ${model}, in ${r.cwd}. Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
 }
 
 /** What `orca send` / `orca address` print when their message replaced the agent's own queued one. */
@@ -1070,6 +1136,8 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       throw new Error("usage: orca secret list | pipe <name> -- <cmd…> | env <name>[=VAR] -- <cmd…> | show <name> | mark <name> --public|--private | delete <name>");
     }
     case "spawn": {
+      // No --repo (or --errand): an errand for a task with no repo, branch or PR (shared/errands.ts).
+      if (args.repo === undefined || args.errand !== undefined) return spawnErrand(cfg, ag.name, args, await wakeOrigin(b, ag.name), restricted);
       const repo = repoNamed(cfg, args.repo);
       const brief = { objective: args.objective, output: args.output, boundaries: args.boundaries, context: args.context } as Record<string, string | undefined>;
       const problems = briefProblems(brief);
@@ -1099,6 +1167,33 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       return `Spawned ${repo.name}/${ws.branch} "${ws.title}"${on !== db.instanceName() || cfg.instances ? ` on ${on}` : ""}.${given}${linked} End your turn; you are woken when it finishes.`;
     }
     case "send": {
+      // No --repo, one --task: the task's errand (shared/errands.ts), the same conversation resumed.
+      if (args.repo === undefined && args.task !== undefined) {
+        const ids = taskIds(args.task);
+        if (ids.length !== 1) throw new Error('orca send --task <id> "<message>" sends to ONE task\'s errand; for a workstream give --repo and --branch');
+        const id = ids[0]!;
+        await tasks.mustExist(ids);
+        const typed = [typeof args.replace === "string" ? args.replace : "", ...words].join(" ").trim();
+        if (!typed) throw new Error(`the message is required: orca send --task ${taskRef(id)} "<message>"`);
+        const branch = errandBranch(id);
+        if (!(await errands.live(id))) throw new Error(`${taskRef(id)} has no errand session: start one with orca task assign ${taskRef(id)} --new, or orca spawn --task ${taskRef(id)} …`);
+        const secretEnv = secrets.secretSpecs(args.secret);
+        const given = secretEnv.length ? ` Its env has ${(await secrets.checkSpecs(secretEnv)).join(", ")} for that run.` : "";
+        if (typeof args.model === "string") {
+          const provider = providerOfModel(args.model);
+          if (!provider) throw new Error(`unknown model "${args.model}"`);
+          await db.patchEnrichment(ERRAND_REPO, branch, { preferredModel: args.model, preferredProvider: provider });
+        }
+        if (Object.keys(steer).length) await db.patchEnrichment(ERRAND_REPO, branch, steer);
+        const { status, queuedId, replacedId } = await errands.followUp(cfg, id, {
+          instruction: withAttachments(typed, await attachArgs(args)), origin: await wakeOrigin(b, ag.name), sender: agentSide(ag.name), ...(secretEnv.length ? { secrets: secretEnv } : {}),
+        });
+        await db.patchEnrichment(ERRAND_REPO, branch, { orchestrated: true });
+        const sent = status === "queued"
+          ? `Queued as message #${queuedId ?? "?"} behind the errand's run in flight; it is sent when that finishes.${given}`
+          : `Sent to ${taskRef(id)}'s errand (${ERRAND_REPO}/${branch}).${given} End your turn; you are woken when it finishes.`;
+        return replacedId ? `${replacedText(replacedId)} ${sent}` : sent;
+      }
       const repo = repoNamed(cfg, args.repo);
       const branch = required(args, "branch");
       // `--replace "<text>"`: bin/orca reads the text as the flag's value, so it is the message's start.
@@ -1161,7 +1256,12 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
         if (!(await db.cancelQueuedMessage(id))) throw new Error(`refused: message #${id} on ${at} was dispatched just now; a run took it, so it can't be cancelled. Send a correction with orca send.`);
         return `Cancelled queued message #${id} on ${at}${sameSide(from, agentSide(ag.name)) ? "" : ` (queued by ${queuedSenderText(from)})`}. Nothing else changed.`;
       }
-      if (words[0]) throw new Error("usage: orca queue --repo <repo> --branch <branch> | orca queue cancel <id>");
+      if (words[0]) throw new Error("usage: orca queue --repo <repo> --branch <branch> | orca queue --task <id> | orca queue cancel <id>");
+      if (args.repo === undefined && args.task !== undefined) {
+        const [id] = taskIds(args.task);
+        if (id === undefined) throw new Error("usage: orca queue --task <id>");
+        return queueListText(`${ERRAND_REPO}/${errandBranch(id)}`, await db.queuedMessages(ERRAND_REPO, errandBranch(id)), agentSide(ag.name));
+      }
       const repo = repoNamed(cfg, args.repo);
       const branch = required(args, "branch");
       return queueListText(`${repo.name}/${branch}`, await db.queuedMessages(repo.name, branch), agentSide(ag.name));
@@ -1384,7 +1484,16 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       return memory.memoryTool(ag.name, words, args, () => memoryActor(ag.name, b));
     }
     case "ask": return askVerb(cfg, ag, b, words, args);
-    case "task": return taskTool(cfg, ag.name, words, args);
+    case "task": {
+      // `task assign <id> --new` starts an errand: the same gates as a spawn (an outside grant, the
+      // agent's own verbs), since the task verb itself is not repo-scoped.
+      if (words[0] === "assign" && args.new !== undefined) {
+        const spawnRefusal = grantRefusal(wakeGrant, "spawn", {}) ?? agentVerbRefusal(ag.def, "spawn", [], args, { fromUser: !wakeGrant && Boolean(b.wakeFromUser) });
+        if (spawnRefusal) throw new Error(spawnRefusal);
+        return assignNew(cfg, ag.name, words, args, await wakeOrigin(b, ag.name), restricted);
+      }
+      return taskTool(cfg, ag.name, words, args);
+    }
     case "agent": return agentVerb(cfg, ag, words, args);
     default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, task, ask, agent, handoff, cloudflare, slack, gmail, granola`);
   }
