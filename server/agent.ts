@@ -28,7 +28,7 @@ import { homedir, tmpdir } from "os";
 import { join, resolve } from "path";
 import { stateDir } from "./state";
 import { mcpArgs, mcpLockdown, type McpAllow } from "./mcp";
-import { humanFirstIndex, isHumanQueued, shouldYield, YIELD_NOTE, yieldHookOutput, yieldHookSettings } from "../shared/yield";
+import { humanFirstIndex, isHumanQueued, shouldYield, steerableIndex, steerHookOutput, steerStep, YIELD_NOTE, yieldHookOutput, yieldHookSettings, type UserMessageMode } from "../shared/yield";
 import { AGENTS_REPO } from "../shared/integrations";
 import { API_PORT } from "./ports";
 type McpLockdown = ReturnType<typeof mcpLockdown>;
@@ -1379,18 +1379,24 @@ async function claimNext(repo: string, branch: string): Promise<db.QueuedMessage
   const queue = await db.queuedMessages(repo, branch);
   const first = humanFirstIndex(queue, (m) => isHumanQueued(m, false));
   if (first <= 0) return db.claimQueuedMessage(repo, branch);
-  const target = queue[first]!.id;
+  // Another claimer took the user message meanwhile: send the head as before.
+  return claimAt(repo, branch, queue[first]!.id, first, true);
+}
+
+/** Claim the queued message `target` (at `index` in the queue as read): claim in queue order up to it
+ *  and put the others back (db.releaseQueuedMessage), so they keep their place. `orHead`: if another
+ *  claimer took `target` meanwhile, keep the head instead (else nothing is kept). */
+async function claimAt(repo: string, branch: string, target: number, index: number, orHead: boolean): Promise<db.QueuedMessage | undefined> {
   const claimed: db.QueuedMessage[] = [];
   let pick: db.QueuedMessage | undefined;
   try {
-    for (let i = 0; i <= first; i++) {
+    for (let i = 0; i <= index; i++) {
       const m = await db.claimQueuedMessage(repo, branch);
       if (!m) break;
       claimed.push(m);
       if (m.id === target) break;
     }
-    // Another claimer took the user message meanwhile: send the head as before.
-    pick = claimed.find((m) => m.id === target) ?? claimed[0];
+    pick = claimed.find((m) => m.id === target) ?? (orHead ? claimed[0] : undefined);
     return pick;
   } finally {
     // Every other row goes back, a failed claim too: a passed message is never lost.
@@ -1406,18 +1412,43 @@ export const yieldHookCommand = (runId: string): string[] => [process.execPath, 
 // Runs the yield hook was told to stop. The exit handler reads this, as it reads stoppedRuns.
 const yieldedRuns = new Set<string>();
 
-/** `POST /api/agent/yield` (the hook): does a USER message wait for this run? Yes marks the run as
- *  yielded and answers the hook output that stops the turn; no (or an unknown run, or the database
- *  down) answers `{}`, and the tool goes ahead. */
-export async function yieldCheck(runId: string, event: string): Promise<Record<string, unknown>> {
+/** `POST /api/agent/yield` (the hook): does a USER message wait for this run? `mode` (shared/yield.ts
+ *  `userMessageMode`):
+ *  - `steer`: on PostToolUse, claim the message (so no later run takes it), record it as a `message`
+ *    step of the turn (the chat draws it there) and answer it as the hook's `additionalContext`. The
+ *    turn goes on. A PreToolUse, a message the turn cannot take (`steerableIndex`) or a lost claim
+ *    answers `{}`, and the message waits as before.
+ *  - `stop`: mark the run as yielded and answer the hook output that stops the turn.
+ *  No (or `off`, an unknown run, or the database down) answers `{}`, and the tool goes ahead. */
+export async function yieldCheck(runId: string, event: string, mode: UserMessageMode = "steer"): Promise<Record<string, unknown>> {
+  if (mode === "off") return {};
   const r = [...runs.values()].find((x) => x.runId === runId && x.status === "running");
   const repo = r?.options?.repo, branch = r?.options?.branch;
   if (!r || !repo || !branch) return {};
   if (yieldedRuns.has(runId)) return yieldHookOutput(event, true); // a later tool call of the same turn
+  const run = { action: r.options?.action, queue: r.options?.queue, toAgent: repo === AGENTS_REPO };
+  if (mode === "steer") return event === "PostToolUse" ? steer(runId, repo, branch, run) : {};
   const queue = await db.queuedMessages(repo, branch).catch(() => []);
-  if (!shouldYield({ action: r.options?.action, queue: r.options?.queue, toAgent: repo === AGENTS_REPO }, queue)) return {};
+  if (!shouldYield(run, queue)) return {};
   yieldedRuns.add(runId);
   return yieldHookOutput(event, true);
+}
+
+/** Steer the oldest user message the run can take into it (yieldCheck). */
+async function steer(runId: string, repo: string, branch: string, run: Parameters<typeof steerableIndex>[0]): Promise<Record<string, unknown>> {
+  try {
+    const queue = await db.queuedMessages(repo, branch);
+    const at = steerableIndex(run, queue);
+    if (at < 0) return {};
+    const m = await claimAt(repo, branch, queue[at]!.id, at, false);
+    if (!m) return {}; // another claimer took it: it runs there
+    const written = await transcript.append(runId, [steerStep(m.instruction)]);
+    if (written.length) bus.publish({ kind: "step", runId, repo, branch, steps: written });
+    return steerHookOutput(m.instruction);
+  } catch (e) {
+    db.logUnlessDown("orca: steer failed")(e);
+    return {};
+  }
 }
 
 /** Send what is queued for an IDLE branch, oldest first. A direct send onto a worktree with older

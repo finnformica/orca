@@ -18,7 +18,8 @@ export type AgentOutcome = {
  *  the stored row stays faithful and a new tool renders without a migration. */
 export type AgentStep = {
   at: number;
-  kind: "text" | "thinking" | "tool" | "result";
+  /** `message`: a user message Orca steered into the running turn (shared/yield.ts), in `text`. */
+  kind: "text" | "thinking" | "tool" | "result" | "message";
   /** Tool call id (`tool_use.id`, Codex item id, Cursor call id). A result carries the id of the
    *  call it answers; matching falls back to call order when a provider gives none. */
   id?: string;
@@ -337,8 +338,9 @@ const ACTIVITY_LINES = 24; // per turn: the tools it ran and what on, newest las
 export function activityLines(steps: AgentStep[] | undefined): string[] {
   if (!steps?.length) return [];
   const lines = steps
-    .filter((s) => s.kind === "tool" && s.name && s.name !== "result")
+    .filter((s) => (s.kind === "tool" && s.name && s.name !== "result") || s.kind === "message")
     .map((s) => {
+      if (s.kind === "message") return `User message mid-turn: ${(s.text ?? "").trim().replace(/\s+/g, " ").slice(0, 160)}`;
       const input = (s.input ?? {}) as Record<string, unknown>;
       const target = [input.file_path, input.path, input.command, input.pattern, input.query, input.url, s.detail]
         .find((v): v is string => typeof v === "string" && v.trim().length > 0);

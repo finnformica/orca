@@ -84,21 +84,35 @@ in the worktree. Orca records the result on the turn. The card shows **Verified*
 agent reports. With `features.followAutomation` on, one failure adds one fix-up run to the queue. If
 the fix-up run fails, Orca stops there. Thus the gate cannot loop.
 
-**Yield on a user message.** A message from you to a busy agent does not wait for the whole run.
-This applies to the Chief of Staff, a named agent (the Assistant) and a worker.
+**A user message to a busy agent.** A message from you to a busy agent does not wait for the whole
+run. This applies to the Chief of Staff, a named agent (the Assistant) and a worker. The default
+mode is **steer**: the agent gets your message in the same turn and does not stop.
 
 1. Every Claude run has a `PreToolUse` and a `PostToolUse` hook (`bin/orca-yield-hook`).
-2. At each tool call, the hook asks the bridge (`POST /api/agent/yield`) if a message from you waits.
-3. If yes, the hook stops the turn (`continue: false`; a `PreToolUse` also denies the tool).
-4. The turn ends as a stopped turn. The worktree, the commits and the session stay, as with Stop.
-5. The queue starts the next run on the same conversation, with your message first.
+2. After each tool call, the hook asks the bridge (`POST /api/agent/yield`) if a message from you waits.
+3. If yes, the bridge takes the message off the queue. No later run gets it.
+4. The hook gives the message to the agent as `additionalContext`. Claude Code adds it after the
+   tool result, and the model reads it in the same turn.
+5. The agent answers you briefly and continues its work. If your message changes or replaces the
+   work, the agent switches to it.
+6. The chat shows your message inside the running turn, and the agent's short answer under it.
+   There is no stopped turn.
 
-Only your own messages cause a yield: what you type in a chat, the quick-ask box or a board action.
+The message stays in the queue and runs next, as before, when the hook cannot give it:
+
+- The bridge is down, or the run ends before its next tool call.
+- The run is a Codex or Cursor run (they have no hook).
+- The message has files or secrets (Orca makes them ready only when a run starts).
+- The message came from a channel and its answer goes back to that channel.
+
+Only your own messages count: what you type in a chat, the quick-ask box or a board action.
 Messages from agents (`orca send`, `orca ask`), worker reports, Orca events, autofix and upkeep do
 not. A message from an outside sender with a grant below `full` does not. In each queue, your
-messages go ahead of the automated messages. A yield sends no notification. Codex and Cursor runs
-have no hook, so their messages wait for the run to end. To turn it off, set
-`yieldOnHumanMessage: false` in the app config.
+messages go ahead of the automated messages.
+
+To get the old behaviour, set `userMessageMode: "stop"` in the app config. Then the hook stops the
+turn (`continue: false`), the turn ends as a stopped turn, and the next run starts with your
+message. To turn both off, set `yieldOnHumanMessage: false`.
 
 **Cleanup.** Approximately 10 minutes after a PR merges or closes, each instance reaps its own
 worktree for that PR. The instance stops the preview. It deletes the branch if the PR merged. It

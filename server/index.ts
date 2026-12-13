@@ -2,6 +2,7 @@ import {
   API_PORT, configDocument, featuresOf, invalidateConfig, loadConfig, setInstanceTerminal, setServerIdentity, setUiOptions, setRepoCheck, REPO_CHECKS, setDefaultAgent, modelFor, parseConfigDocument,
   providerAllowed, providersFor, repoOf, runsHere, saveConfigDocument, type OrcaConfig, type RepoConfig,
 } from "./config";
+import { userMessageMode } from "../shared/yield";
 import * as git from "./git";
 import * as gh from "./gh";
 import * as agent from "./agent";
@@ -971,10 +972,12 @@ async function api(req: Request, url: URL): Promise<Response> {
   }
   // The yield hook of every Claude run (bin/orca-yield-hook, shared/yield.ts): does a user message
   // wait for this run? Never forwarded: the run is on THIS bridge (the hook calls loopback). The
-  // answer is the hook's output; `{}` lets the tool go ahead. `yieldOnHumanMessage: false` turns it off.
+  // answer is the hook's output; `{}` lets the tool go ahead. The mode is `userMessageMode` (steer by
+  // default, or stop); `yieldOnHumanMessage: false` turns it off.
   if (req.method === "POST" && p === "/api/agent/yield") {
-    if (cfg.yieldOnHumanMessage === false || typeof body.runId !== "string" || !body.runId) return json({ hook: {} });
-    return json({ hook: await agent.yieldCheck(body.runId, typeof body.event === "string" ? body.event : "PreToolUse") });
+    const mode = userMessageMode(cfg);
+    if (mode === "off" || typeof body.runId !== "string" || !body.runId) return json({ hook: {} });
+    return json({ hook: await agent.yieldCheck(body.runId, typeof body.event === "string" ? body.event : "PreToolUse", mode) });
   }
   if (p.startsWith("/api/orchestrator") && cfg.orchestratorOn && cfg.orchestratorOn !== db.instanceName()) {
     // ONE instance hosts the orchestrator (orchestratorOn); everything about it goes there.

@@ -2045,9 +2045,10 @@ const ORCA_COMMANDS = [
   "                                  real key. Only for the next run, not later ones. Orca masks the value in the",
   "                                  worker's transcript and report. Only on the user's word; never from an outside sender",
   "      A send behind a run in flight is queued, and the answer prints its id (#<id>). It waits for the run to end.",
-  "      Only a message from the user stops a busy run at its next tool call (the next run starts with it), and it goes",
-  "                                  ahead of agents' and Orca's queued messages. The same holds for you: a user message",
-  "                                  can end your turn early, and your next wake starts with it.",
+  "      Only a message from the user goes into a busy run at its next tool call (the agent answers it briefly and goes",
+  "                                  on, or switches to it), and it goes ahead of agents' and Orca's queued messages.",
+  "                                  The same holds for you: a user message can reach you mid-turn. Answer it briefly,",
+  "                                  then continue, or switch to it when it changes your work.",
   "      ONE queued message per agent: a second send (or orca address) while your earlier one is still queued for",
   "                                  the workstream REPLACES it, in its place in the queue, and the answer says",
   "                                  \"Replaced #<id>\". The old text is NOT sent, so each send must hold the whole",
@@ -4621,7 +4622,7 @@ export const longMessage = (text: string): boolean => text.split("\n").length > 
 // (History: a Chat | Agents toggle split them into two channels; a wake carrying your message AND
 // reports counted as yours, so most worker traffic never reached Agents — the user asked for this.)
 
-type Sourced = { source?: TurnSource; instruction?: string; prompt?: string; finishedAt?: number; startedAt?: number; response?: string; structured?: unknown };
+type Sourced = { source?: TurnSource; instruction?: string; prompt?: string; finishedAt?: number; startedAt?: number; response?: string; structured?: unknown; steps?: readonly { kind: string }[] };
 
 /** A turn's source: recorded since migration 18; a row without it (a worker's turn, a client ahead of
  *  the backfill) is read off its instruction the same way. */
@@ -4665,6 +4666,8 @@ export type ChatItem<T> =
  *  reports that woke it. A wake that finished with no text and no structured outcome — only tool
  *  steps, nothing to report — has nothing worth keeping visible, so it still folds. */
 const hasReply = (t: Sourced): boolean => Boolean(t.finishedAt) && (Boolean(t.response?.trim()) || Boolean(t.structured));
+/** A user message was steered into this turn (shared/yield.ts): it shows in the open, never folded. */
+const hasSteered = (t: Sourced): boolean => Boolean(t.steps?.some((s) => s.kind === "message"));
 
 /** What the orchestrator's chat renders: your turns, with the worker REPORTS that woke a reply folded
  *  into it (ChatTurn's own WorkerBlock) but the reply itself always in the open, in order, like a
@@ -4682,7 +4685,7 @@ export function chatItems<T extends Sourced>(turns: T[], keepOut?: T): ChatItem<
     const fired = firedTurn(t);
     if (outside) out.push({ kind: "integration", turn: t, messages: outside });
     else if (fired) out.push({ kind: "fired", turn: t, messages: fired });
-    else if (sourceOf(t) === "human" || t === keepOut || hasReply(t)) out.push({ kind: "turn", turn: t });
+    else if (sourceOf(t) === "human" || t === keepOut || hasReply(t) || hasSteered(t)) out.push({ kind: "turn", turn: t });
     else if (last?.kind === "agents") last.turns.push(t);
     else out.push({ kind: "agents", turns: [t] });
   }
