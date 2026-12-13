@@ -13,6 +13,7 @@ import { OverflowText } from "@/components/OverflowText";
 import { useShowBoard, useWorkstreams } from "./store";
 import { NewDraft } from "./views/NewDraft";
 import { Overview } from "./views/Overview";
+import { TaskPage, TasksPage } from "./views/Tasks";
 import { Agents } from "./views/Agents";
 import { BoardPage } from "./views/Board";
 import { InboxPage } from "./views/Inbox";
@@ -63,6 +64,8 @@ function Page({ route }: { route: Route }) {
   switch (route.name) {
     case "pr": return <PrDetail repo={route.repo} number={route.number} sub={route.sub} />;
     case "local": return <LocalDetail repo={route.repo} branch={route.branch} sub={route.sub} />;
+    case "overview": return <Overview />;
+    case "task": return <TaskPage id={route.id} />;
     case "agents": return <Agents />;
     case "board": return <BoardRoute />;
     case "inbox": return <InboxPage />;
@@ -74,7 +77,7 @@ function Page({ route }: { route: Route }) {
     // The orchestrator's routed page (narrow screens; see useOrchestrator). It works if visited
     // directly on a desktop width too — nothing about the route itself is phone-only.
     case "orchestrator": return <OrchestratorPage />;
-    default: return <Overview />;
+    default: return <TasksPage />;
   }
 }
 
@@ -85,7 +88,7 @@ function BoardRoute() {
   return show ? <BoardPage /> : <Agents />;
 }
 
-const TITLES = { overview: "Overview", agents: "Agents", board: "Board", inbox: "Inbox", memory: "Memory", previews: "Previews", handoffs: "Handoffs", settings: "Settings", orchestrator: "Orca", integrations: "Integrations" } as const;
+const TITLES = { tasks: "Tasks", overview: "Overview", agents: "Agents", board: "Board", inbox: "Inbox", memory: "Memory", previews: "Previews", handoffs: "Handoffs", settings: "Settings", orchestrator: "Orca", integrations: "Integrations" } as const;
 
 function Crumbs({ route }: { route: Route }) {
   const rows = useWorkstreams();
@@ -96,6 +99,7 @@ function Crumbs({ route }: { route: Route }) {
     const label = row?.title ?? (route.name === "pr" ? `#${route.number}` : route.branch);
     return <><Crumb to="/agents">Agents</Crumb><Crumb>{label}</Crumb></>;
   }
+  if (route.name === "task") return <><Crumb to="/">Tasks</Crumb><Crumb>{`t${route.id}`}</Crumb></>;
   return <Crumb>{TITLES[route.name]}</Crumb>;
 }
 

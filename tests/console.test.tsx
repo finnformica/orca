@@ -300,7 +300,7 @@ describe("the console's pages", () => {
   // down relative to the column next to it. Every heading row is now a fixed height, aside or not.
   test("Overview: every section heading is the same height, so cards in the same row share a top edge", async () => {
     seedLocal();
-    await open("/");
+    await open("/overview");
     const grid = $("overview-grid");
     expect(grid.className.split(/\s+/)).toEqual(expect.arrayContaining(["grid", "grid-cols-1", "gap-6"])); // one spacing token, explicit columns
     const headings = [...grid.querySelectorAll<HTMLElement>('[data-slot="section-title"]')];
@@ -324,7 +324,7 @@ describe("the console's pages", () => {
 
   test("old page URLs redirect: /usage to the Overview (its usage card), /settings/integrations to the Integrations page", async () => {
     await open("/usage");
-    expect(location.pathname).toBe("/");
+    expect(location.pathname).toBe("/overview");
     expect($("usage-card")).not.toBeNull();
     act(() => root?.unmount()); container?.remove();
     await open("/settings/integrations");
@@ -411,7 +411,7 @@ describe("surfaces: Vercel's hairlines, radii and shadows", () => {
     .map((el) => el.getAttribute("class")!);
   const offending = (re: RegExp) => classes().filter((c) => re.test(c));
 
-  for (const path of ["/", "/agents", "/previews", "/integrations", "/settings", "/r/local/feat-login"]) {
+  for (const path of ["/", "/overview", "/agents", "/previews", "/integrations", "/settings", "/r/local/feat-login"]) {
     test(`${path}: 1px borders, no stray shadows, 8px cards`, async () => {
       apiFake.agentsData = [{ branch: "feat-login", worktreePath: "/wt/feat-login", agentStatus: "done" }];
       apiFake.turnsData.set("r::feat-login", [{ id: "t1", provider: "claude", prompt: "p", instruction: "go", response: "done", startedAt: NOW, finishedAt: NOW + 1 }]);

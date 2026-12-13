@@ -11,6 +11,7 @@ import type { CiFailureEvidence, ConversationComment, ReviewThreadEvidence } fro
 import { workstreamShots, type MechanicalMerge } from "../web/src/workstream";
 import { filterMemories, parseMemoryQuery, type Memory, type ReflectionPass } from "../shared/memory";
 import type { MemoryActivityRow, MemoryCore, MemoryDetail } from "../web/src/api";
+import { doneRefusal, parseAgentRef, parsePrRef, parseTaskStatus, taskShownState, type TaskView } from "../shared/tasks";
 
 // Chains onto any launch already held, so one releaseClaude() frees them all.
 async function holdLaunch() {
@@ -263,7 +264,12 @@ export const apiFake = {
   memoryPasses: [] as ReflectionPass[],
   memoryToday: {} as Record<string, number>,
   memoryCalls: [] as [string, unknown][],
-  reset() { queryClient.clear(); this.memoryRows = []; this.memoryDetails.clear(); this.memoryActivityRows = []; this.memoryCoreData = null; this.memoryPasses = []; this.memoryToday = {}; this.memoryCalls = []; this.inboxUnreadData = { others: 0, mutedKinds: [] }; this.handoffBadgeData = { unsent: 0 }; this.githubLimitsData = { limited: [] }; this.handoffPacks = []; this.handoffSeenCalls = 0; this.inboxData = null; this.inboxCalls = []; this.inboxThreads.clear(); this.threadLinksData = []; this.integrationLinks = []; this.integrationsData = null; this.integrationPosts = []; this.integrationPostAnswers = {}; this.inboxActions = []; this.inboxReplyError = null; this.noticesData = []; this.noticeCalls = []; this.worktrees.clear(); this.pending = null; this.calls = []; this.compactError = null; this.mergeError = null; this.cancelQueuedError = null; this.summaryData = null; this.diffText = ""; this.prDetailData = null; this.prDetailError = null; this.holdPrDetail = false; this.releasePrDetail = null; this.prsData = []; this.mergedData = []; this.repoHasRemote = false; this.boardCalls = []; this.boardError = null; this.prsError = null; this.holdPrs = false; this.releasePrs = null; this.agentsData = null; this.agentsError = null; this.healthHistoryError = null; this.previewSvcs = []; this.previewMasterError = null; this.previewsData = []; this.previewsError = null; this.claudePrompts = []; this.agentLaunches = []; this.handoffs = []; this.handoffPackById.clear(); this.handoffSelf = "orca-work-box"; this.handoffImportError = null; this.handoffCalls = []; this.formById.clear(); this.formCalls = []; this.submitFormError = null; this.secretSaves = []; this.secretDeletes = []; this.secretDeleteError = null; this.slackSends = []; this.slackPosted = true; this.suggestTitleReply = "Suggested Name"; this.suggestTitleCalls = []; this.renames = []; this.hideCalls = []; this.titleProviders = []; this.createWorktreeCalls = []; this.adoptCalls = []; this.previewCalls = []; this.previewStatusCalls = []; this.previewStopCalls = []; this.previewStopError = null; this.holdUsage = false; this.releaseUsage = null; this.healthData = null; this.holdHealth = false; this.healthHistoryData = []; this.healthHistoryCalls = []; this.healthLiveData = null; this.healthLiveCalls = []; this.holdHealthHistory = false; this.releaseHealthHistory = null; this.promotions = []; this.reviewEvidenceData = []; this.reviewEvidenceError = null; this.prCommentsData = []; this.reviewSignalAuthor = "me"; this.reviewSignalCalls = []; this.ciEvidenceData = []; this.ciEvidenceError = null; this.settleResult = { outcome: "conflict", files: [] }; this.settleCalls = []; this.claudeError = null; this.holdClaude = false; this.releaseClaude = null; this.agentQueued = null; this.usageData = null; this.enrichmentData.clear(); this.turnsData.clear(); this.roomsData.clear(); this.turnPageCalls = []; this.turnPageDbUnavailable = false; this.holdTurnPages = false; this.heldTurnPages = []; this.stopped = []; this.orchestratorState = { key: "/state/orchestrator", running: false, paused: false, notes: "", model: "claude-fable-5-1" }; this.orchestratorMessages = []; this.extraAgents = []; this.agentDefsData = null; this.agentDefCalls = []; this.uploadAttachmentsResult = []; this.attachmentFileCalls = []; this.orchestratorMessageError = null; this.orchestratorMessageDelays = []; this.holdOrchestratorMessage = false; this.releaseOrchestratorMessage = null; this.notificationsData = []; this.notificationCalls = []; this.notificationFetches = []; this.turnStepsData.clear(); this.turnFinished.clear(); this.queuedData.clear(); this.importError = null; this.holdEnrichmentWrites = false; this.releaseEnrichmentWrites = null; this.setProfileEnabledCalls = []; this.setProfileEnabledError = null; this.holdSetProfileEnabled = false; this.setProfileEnabledReleasers = []; this.refreshProfileCalls = []; this.refreshProfileError = null; this.refreshProfileStaysStale = false; this.instanceRates = {}; this.setInstanceRateCalls = []; this.setInstanceTerminalCalls = []; this.setShowBoardCalls = []; this.setRepoCheckCalls = []; this.serverKeysData = undefined; this.setServerIdentityCalls = []; this.setServerIdentityError = null; this.githubAccounts = []; this.setGithubAccountCalls = []; },
+  // The Tasks page (api.tasks / task / createTask / updateTask / linkTask): the same done rule and
+  // shown state as the bridge (shared/tasks.ts).
+  tasksData: [] as TaskView[],
+  taskCalls: [] as [string, unknown][],
+  tasksError: null as string | null, // api.tasks rejects with this
+  reset() { queryClient.clear(); this.tasksData = []; this.taskCalls = []; this.tasksError = null; this.memoryRows = []; this.memoryDetails.clear(); this.memoryActivityRows = []; this.memoryCoreData = null; this.memoryPasses = []; this.memoryToday = {}; this.memoryCalls = []; this.inboxUnreadData = { others: 0, mutedKinds: [] }; this.handoffBadgeData = { unsent: 0 }; this.githubLimitsData = { limited: [] }; this.handoffPacks = []; this.handoffSeenCalls = 0; this.inboxData = null; this.inboxCalls = []; this.inboxThreads.clear(); this.threadLinksData = []; this.integrationLinks = []; this.integrationsData = null; this.integrationPosts = []; this.integrationPostAnswers = {}; this.inboxActions = []; this.inboxReplyError = null; this.noticesData = []; this.noticeCalls = []; this.worktrees.clear(); this.pending = null; this.calls = []; this.compactError = null; this.mergeError = null; this.cancelQueuedError = null; this.summaryData = null; this.diffText = ""; this.prDetailData = null; this.prDetailError = null; this.holdPrDetail = false; this.releasePrDetail = null; this.prsData = []; this.mergedData = []; this.repoHasRemote = false; this.boardCalls = []; this.boardError = null; this.prsError = null; this.holdPrs = false; this.releasePrs = null; this.agentsData = null; this.agentsError = null; this.healthHistoryError = null; this.previewSvcs = []; this.previewMasterError = null; this.previewsData = []; this.previewsError = null; this.claudePrompts = []; this.agentLaunches = []; this.handoffs = []; this.handoffPackById.clear(); this.handoffSelf = "orca-work-box"; this.handoffImportError = null; this.handoffCalls = []; this.formById.clear(); this.formCalls = []; this.submitFormError = null; this.secretSaves = []; this.secretDeletes = []; this.secretDeleteError = null; this.slackSends = []; this.slackPosted = true; this.suggestTitleReply = "Suggested Name"; this.suggestTitleCalls = []; this.renames = []; this.hideCalls = []; this.titleProviders = []; this.createWorktreeCalls = []; this.adoptCalls = []; this.previewCalls = []; this.previewStatusCalls = []; this.previewStopCalls = []; this.previewStopError = null; this.holdUsage = false; this.releaseUsage = null; this.healthData = null; this.holdHealth = false; this.healthHistoryData = []; this.healthHistoryCalls = []; this.healthLiveData = null; this.healthLiveCalls = []; this.holdHealthHistory = false; this.releaseHealthHistory = null; this.promotions = []; this.reviewEvidenceData = []; this.reviewEvidenceError = null; this.prCommentsData = []; this.reviewSignalAuthor = "me"; this.reviewSignalCalls = []; this.ciEvidenceData = []; this.ciEvidenceError = null; this.settleResult = { outcome: "conflict", files: [] }; this.settleCalls = []; this.claudeError = null; this.holdClaude = false; this.releaseClaude = null; this.agentQueued = null; this.usageData = null; this.enrichmentData.clear(); this.turnsData.clear(); this.roomsData.clear(); this.turnPageCalls = []; this.turnPageDbUnavailable = false; this.holdTurnPages = false; this.heldTurnPages = []; this.stopped = []; this.orchestratorState = { key: "/state/orchestrator", running: false, paused: false, notes: "", model: "claude-fable-5-1" }; this.orchestratorMessages = []; this.extraAgents = []; this.agentDefsData = null; this.agentDefCalls = []; this.uploadAttachmentsResult = []; this.attachmentFileCalls = []; this.orchestratorMessageError = null; this.orchestratorMessageDelays = []; this.holdOrchestratorMessage = false; this.releaseOrchestratorMessage = null; this.notificationsData = []; this.notificationCalls = []; this.notificationFetches = []; this.turnStepsData.clear(); this.turnFinished.clear(); this.queuedData.clear(); this.importError = null; this.holdEnrichmentWrites = false; this.releaseEnrichmentWrites = null; this.setProfileEnabledCalls = []; this.setProfileEnabledError = null; this.holdSetProfileEnabled = false; this.setProfileEnabledReleasers = []; this.refreshProfileCalls = []; this.refreshProfileError = null; this.refreshProfileStaysStale = false; this.instanceRates = {}; this.setInstanceRateCalls = []; this.setInstanceTerminalCalls = []; this.setShowBoardCalls = []; this.setRepoCheckCalls = []; this.serverKeysData = undefined; this.setServerIdentityCalls = []; this.setServerIdentityError = null; this.githubAccounts = []; this.setGithubAccountCalls = []; },
 };
 
 mock.module("@/api", () => ({
@@ -297,6 +303,55 @@ mock.module("@/api", () => ({
       return { links: [], revisions: [], wakes: [], ...apiFake.memoryDetails.get(id), memory: m };
     },
     memoryActivity: async () => ({ revisions: apiFake.memoryActivityRows }),
+    tasks: async () => {
+      apiFake.taskCalls.push(["list", null]);
+      if (apiFake.tasksError) throw new Error(apiFake.tasksError);
+      return apiFake.tasksData;
+    },
+    task: async (id: number) => {
+      const t = apiFake.tasksData.find((x) => x.id === id);
+      if (!t) throw new Error(`no task t${id}`);
+      return { task: t };
+    },
+    createTask: async (body: { title: string; text?: string; kind?: TaskView["kind"]; repo?: string }) => {
+      apiFake.taskCalls.push(["create", body]);
+      const now = Date.now();
+      const t: TaskView = { id: Math.max(0, ...apiFake.tasksData.map((x) => x.id)) + 1, title: body.title, text: body.text ?? "", kind: body.kind ?? "code", ...(body.repo ? { repo: body.repo } : {}),
+        status: "pending", origin: "user", createdAt: now, updatedAt: now, agents: [], prs: [], shown: "pending" };
+      apiFake.tasksData = [...apiFake.tasksData, t];
+      return { task: t };
+    },
+    updateTask: async (id: number, body: { status?: string; note?: string; report?: string; noPr?: boolean }) => {
+      apiFake.taskCalls.push(["update", { id, ...body }]);
+      const t = apiFake.tasksData.find((x) => x.id === id)!;
+      const status = body.status ? parseTaskStatus(body.status)! : t.status;
+      const report = body.report ?? t.report;
+      if (status === "done" && t.status !== "done") { const why = doneRefusal({ prs: t.prs.length, report, noPr: body.noPr }); if (why) throw new Error(why); }
+      const base = { ...t, status, ...(body.note !== undefined ? { note: body.note } : {}), ...(report !== undefined ? { report } : {}), updatedAt: Date.now() };
+      const next: TaskView = { ...base, shown: taskShownState(base, base.prs) };
+      apiFake.tasksData = apiFake.tasksData.map((x) => (x.id === id ? next : x));
+      return { task: next };
+    },
+    linkTask: async (id: number, body: { agents?: string[]; prs?: string[]; remove?: boolean }) => {
+      apiFake.taskCalls.push(["link", { id, ...body }]);
+      const t = apiFake.tasksData.find((x) => x.id === id)!;
+      let { agents, prs } = t;
+      for (const ref of body.agents ?? []) {
+        const a = parseAgentRef(ref)!;
+        const [repo, branch] = "name" in a ? ["@orca", a.name === "chief" ? "orchestrator" : a.name] : [a.repo, a.branch];
+        agents = body.remove ? agents.filter((x) => !(x.repo === repo && x.branch === branch))
+          : [...agents, { workstreamId: 1000 + agents.length, repo, branch, archived: false, linkedAt: Date.now(), linkedBy: "user" }];
+      }
+      for (const ref of body.prs ?? []) {
+        const p = parsePrRef(ref);
+        if (!p) throw new Error(`--pr must be <repo>#<number> (got "${ref}")`);
+        prs = body.remove ? prs.filter((x) => !(x.repo === p.repo && x.number === p.number)) : [...prs, { ...p, via: "link" as const }];
+      }
+      const base = { ...t, agents, prs, updatedAt: Date.now() };
+      const next: TaskView = { ...base, shown: taskShownState(base, prs) };
+      apiFake.tasksData = apiFake.tasksData.map((x) => (x.id === id ? next : x));
+      return { task: next };
+    },
     memoryReflections: async () => ({ passes: apiFake.memoryPasses }),
     memoryCore: async () => apiFake.memoryCoreData ?? { items: [], leftOut: 0, tokens: 0, pinnedTokens: 0, budget: 4000, pinnedWarn: 2000 },
     writeMemory: async (body: { owner: string; title: string; body: string; tags?: string[]; importance?: number }) => {

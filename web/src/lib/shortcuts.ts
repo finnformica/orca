@@ -13,7 +13,7 @@
 // G then a letter goes to a page (Linear's / GitHub's chords): G arms a short pending state in the
 // listener, and the next key is read ONLY as a page — G O is Overview, never the orchestrator.
 export type ShortcutId = "palette" | "sidebar" | "new" | "orchestrator" | "quickAsk" | "find" | "notifications" | "help" | "escape" | "send"
-  | "goOverview" | "goAgents" | "goBoard" | "goInbox" | "goMemory" | "goPreviews" | "goIntegrations" | "goHandoffs" | "goSettings";
+  | "goTasks" | "goOverview" | "goAgents" | "goBoard" | "goInbox" | "goMemory" | "goPreviews" | "goIntegrations" | "goHandoffs" | "goSettings";
 /** What a keydown can be: a shortcut, or "go" — the G that arms a page chord. */
 export type ShortcutMatch = ShortcutId | "go";
 
@@ -44,7 +44,8 @@ export const SHORTCUTS: Shortcut[] = [
   // Not a global binding (matchShortcut never returns it): the composers' own key, listed so its hint
   // and the ? sheet come from this table like every other.
   { id: "send", label: "Send a message (Shift+Enter for a new line)", key: "Enter" },
-  { id: "goOverview", label: "Go to Overview", chord: "G", key: "O", to: "/", group: "Navigation" },
+  { id: "goTasks", label: "Go to Tasks", chord: "G", key: "T", to: "/", group: "Navigation" },
+  { id: "goOverview", label: "Go to Overview", chord: "G", key: "O", to: "/overview", group: "Navigation" },
   { id: "goAgents", label: "Go to Agents", chord: "G", key: "A", to: "/agents", group: "Navigation" },
   { id: "goBoard", label: "Go to Board", chord: "G", key: "B", to: "/board", group: "Navigation" },
   { id: "goInbox", label: "Go to Inbox", chord: "G", key: "M", to: "/inbox", group: "Navigation" },

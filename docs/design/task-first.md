@@ -190,7 +190,9 @@ An agent is a named agent (`chief`) or a workstream (`<repo>/<branch>`).
 ## 11. Phases
 
 1. **Data layer and verbs** (this PR). Finn merges it: it adds a migration in `server/db.ts`.
-2. **Tasks page and routing suggestion.** A `/tasks` page (the task list, the shown state, links
+2. **Tasks page and routing suggestion.** Done: the Tasks page is the home page at `/` (a task at
+   `/tasks/<id>`, the Overview at `/overview`). Still to do: the board text, the wake prompt and the
+   routing suggestion. The plan was: a `/tasks` page (the task list, the shown state, links
    to each agent chat and PR). The board text and the wake prompt list open tasks. Orca suggests an
    agent for a task by the rule in section 7. Every new workstream from the board gets a task.
 3. **Errands.** A session with no repo and no PR (`orca spawn --errand`), for research, deploy and

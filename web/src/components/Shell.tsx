@@ -5,7 +5,7 @@
 // hosts the ⌘K palette, the ? shortcuts sheet and the one keyboard-shortcut listener. On a phone
 // (below md) the sidebar is hidden entirely — the top bar carries the sidebar's server button (else the
 // round mark), and a bottom
-// bar within thumb reach holds Overview, Agents, New agent, the orchestrator and Settings (New agent
+// bar within thumb reach holds Tasks, Agents, New agent, the orchestrator and Settings (New agent
 // centred); every inset clears the notch and the home indicator. What the sidebar alone carried
 // (Previews, Repos, Usage, Find, the instance switcher) is reachable from Settings on a phone — see
 // MobileNav in views/Pages.tsx.
@@ -15,7 +15,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
   Boxes, Check, ChevronsLeft, ChevronsRight, ChevronsUpDown, CircleUser, FolderSync, LayoutGrid, Loader2,
   Bot, Command, Keyboard, Monitor, MonitorPlay, Moon, Plus, RefreshCw, Search, Settings, Sun, X,
-  Package, Plug, Inbox, Columns3, Brain,
+  Package, Plug, Inbox, Columns3, Brain, ListTodo,
 } from "lucide-react";
 import { navigate, useRoute, type Route } from "@/lib/route";
 import { addNewOpenAtom, agentQueryAtom, instanceScopeAtom, paletteOpenAtom, repoFilterAtom, shortcutsHelpOpenAtom } from "@/lib/atoms";
@@ -63,7 +63,9 @@ export const navRow = (collapsed: boolean, active = false) => cn(
   collapsed && "md:justify-center md:px-0",
 );
 export const NAV: { to: string; label: string; Icon: typeof LayoutGrid; match: (r: Route) => boolean; badge?: (compact: boolean) => ReactNode }[] = [
-  { to: "/", label: "Overview", Icon: LayoutGrid, match: (r) => r.name === "overview" },
+  // The home page: every task, its agents and its PRs (views/Tasks.tsx; docs/design/task-first.md).
+  { to: "/", label: "Tasks", Icon: ListTodo, match: (r) => r.name === "tasks" || r.name === "task" },
+  { to: "/overview", label: "Overview", Icon: LayoutGrid, match: (r) => r.name === "overview" },
   // An agent's own page (PR or local detail) is "inside" Agents, as a deployment is inside Deployments.
   { to: "/agents", label: "Agents", Icon: Boxes, match: (r) => r.name === "agents" || r.name === "pr" || r.name === "local" },
   // The five lanes of cards (views/Board.tsx). Settings can hide it (`ui.showBoard`, navShown).
@@ -206,7 +208,7 @@ export function Shell({ crumbs, sidebarActions, children }: {
           {/* The phone has no sidebar: the sidebar's own server button stands in for the mark when
               there is a server to switch to or add; else the mark and the server's name. */}
           {narrow && serverMenu ? <ServerButton collapsed={false} place="header" /> : <>
-            <button type="button" data-slot="topbar-mark" onClick={() => navigate("/")} aria-label="Orca — go to overview" className="flex size-8 shrink-0 items-center justify-center md:hidden"><RoundMark /></button>
+            <button type="button" data-slot="topbar-mark" onClick={() => navigate("/")} aria-label="Orca — go to tasks" className="flex size-8 shrink-0 items-center justify-center md:hidden"><RoundMark /></button>
             {identity && <span data-slot="topbar-identity" className="text-server-fg truncate text-sm font-medium md:hidden">{identity.label}</span>}
           </>}
           <RepoSwitcher />
@@ -354,7 +356,7 @@ export const BrandName = ({ label, labelClass, labelSlot = "server-identity", cl
   </span>
 );
 
-/** The phone's bottom bar (below md only; the active page and New agent in the server's theme): what a thumb needs — Overview, Agents, New agent, the
+/** The phone's bottom bar (below md only; the active page and New agent in the server's theme): what a thumb needs — Tasks (the home page), Agents, New agent, the
  *  orchestrator and Settings, New agent centred — at the foot of the screen, above the home indicator.
  *  Everything else the old hamburger drawer exposed (Previews, Repos, Usage, Find, the instance
  *  switcher) now lives in Settings — see MobileNav in views/Pages.tsx. */
@@ -364,8 +366,8 @@ function BottomBar({ activity }: { activity: { running: boolean; unread: boolean
   const { ask } = useOrchestrator();
   const item = "text-muted-foreground flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md text-[11px] font-medium";
   const label = "truncate";
-  const overview = NAV[0]!;
-  const agents = NAV[1]!;
+  const overview = NAV.find((n) => n.to === "/")!; // the home page: Tasks
+  const agents = NAV.find((n) => n.to === "/agents")!;
   const settings = NAV.find((n) => n.to === "/settings")!;
   return (
     <nav aria-label="Quick actions" data-slot="bottom-bar"
