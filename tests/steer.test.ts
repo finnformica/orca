@@ -90,10 +90,13 @@ printf '%s' '{"type":"result","subtype":"success","is_error":false,"result":"## 
     pg = await freshSchema("steer");
     process.env.ORCA_DATABASE_URL = pg.url;
     await db.close();
+    // index.ts's relay, with the real launcher behind it: a message left in the queue runs next.
+    agent.onQueuedMessage((m) => verbs.launchQueued(cfg(), cfg().repos[0]!, m));
   });
   afterEach(async () => {
     await rm(hold, { force: true });
     for (let i = 0; i < 200 && (await anyRunning()); i++) await new Promise((r) => setTimeout(r, 25));
+    agent.onQueuedMessage(async () => {});
     await agent.flushHistory();
     await db.close();
     await pg.drop();
