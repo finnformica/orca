@@ -25,15 +25,17 @@ export const SHOT_CPU_WEIGHT = 50;
 export const SHOT_TIMEOUT_MS = 45_000;
 export const DEFAULT_VIEWPORT = { width: 1440, height: 900 };
 
-export type ShotStep = { click: string } | { hover: string } | { scroll: number | string } | { wait: number } | { waitFor: string } | { press: string } | { type: string };
+export type ShotStep = { click: string } | { hover: string } | { scroll: number | string } | { wait: number } | { waitFor: string } | { press: string } | { type: string } | { rightClick: string } | { longPress: string; ms?: number };
 export type ShotRequest = {
   url: string;
   viewport?: { width: number; height: number };
   dark?: boolean;
   /** CSS selector to wait for after load, before the steps. */
   waitFor?: string;
-  /** Run in order after load: click a selector (a real mouse click, see `clickSelector`), press a
-   *  named key, scroll to a y offset or a selector, wait ms, wait for a selector. */
+  /** Run in order after load: click a selector (a real mouse click, see `clickSelector`), right-click
+   *  a selector (a real contextmenu, see `rightClickSelector`), long-press a selector (touch down,
+   *  hold, up, see `longPressSelector`), press a named key, scroll to a y offset or a selector, wait
+   *  ms, wait for a selector. */
   steps?: ShotStep[];
   fullPage?: boolean;
   /** Free text kept in the file name (`before`, `after`), so a report can say which is which. */
@@ -94,8 +96,9 @@ export function parseShotRequest(body: any): ShotRequest {
   }
   const steps: ShotStep[] = Array.isArray(body.steps) ? body.steps : [];
   for (const s of steps) {
-    if (!s || typeof s !== "object" || !("click" in s || "hover" in s || "scroll" in s || "wait" in s || "waitFor" in s || "press" in s || "type" in s)) throw new Error(`unknown step: ${JSON.stringify(s)}`);
+    if (!s || typeof s !== "object" || !("click" in s || "hover" in s || "scroll" in s || "wait" in s || "waitFor" in s || "press" in s || "type" in s || "rightClick" in s || "longPress" in s)) throw new Error(`unknown step: ${JSON.stringify(s)}`);
     if ("type" in s && (typeof s.type !== "string" || s.type.length > 2000)) throw new Error("a type step needs text of at most 2000 characters");
+    if ("longPress" in s && s.ms !== undefined && !(typeof s.ms === "number" && s.ms > 0 && s.ms <= 10_000)) throw new Error("a long-press ms must be between 1 and 10000");
   }
   return {
     url: u.toString(), viewport: viewport ?? DEFAULT_VIEWPORT, dark: !!body.dark,
@@ -428,6 +431,12 @@ async function capture(cdp: Cdp, req: ShotRequest, log: string[]): Promise<Uint8
     if ("click" in step) {
       await waitFor(step.click);
       await clickSelector(s, evaluate, step.click);
+    } else if ("rightClick" in step) {
+      await waitFor(step.rightClick);
+      await rightClickSelector(s, evaluate, step.rightClick);
+    } else if ("longPress" in step) {
+      await waitFor(step.longPress);
+      await longPressSelector(s, evaluate, step.longPress, step.ms);
     } else if ("press" in step) {
       await pressKey(s, step.press);
     } else if ("type" in step) {
@@ -538,6 +547,72 @@ async function clickSelector(s: (method: string, params?: object) => Promise<any
     el.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
     el.click();
   })()`);
+}
+
+/** The centre point of a selector's box, after scrolling it into view — shared by the click, right-
+ *  click and long-press steps. Returns null when the element is missing or has no visible box, so
+ *  each caller can fall back to a JS-dispatched event on the element itself. */
+async function centreOf(evaluate: (expr: string) => Promise<any>, selector: string): Promise<{ x: number; y: number } | null> {
+  const sel = JSON.stringify(selector);
+  return evaluate(`(() => {
+    const el = document.querySelector(${sel});
+    if (!el) return null;
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+}
+
+/** A real right-click on a selector: move, press and release the right button at its centre over
+ *  CDP — the same input dispatch `clickSelector` uses, with `button: "right"`, which makes Chrome
+ *  fire the native `contextmenu` event itself, exactly as Playwright's `click({ button: "right" })`
+ *  does. Falls back to a JS-dispatched pointer/mouse/contextmenu sequence when the element has no
+ *  visible box (off-screen, zero-size). */
+async function rightClickSelector(s: (method: string, params?: object) => Promise<any>, evaluate: (expr: string) => Promise<any>, selector: string): Promise<void> {
+  const point = await centreOf(evaluate, selector);
+  if (point) {
+    await s("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
+    await s("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "right", buttons: 2, clickCount: 1 });
+    await s("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "right", buttons: 0, clickCount: 1 });
+    return;
+  }
+  const sel = JSON.stringify(selector);
+  await evaluate(`(() => {
+    const el = document.querySelector(${sel});
+    if (!el) return;
+    const opts = { bubbles: true, cancelable: true, view: window, button: 2, buttons: 2 };
+    el.dispatchEvent(new PointerEvent("pointerdown", { ...opts, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new PointerEvent("pointerup", { ...opts, buttons: 0, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
+    el.dispatchEvent(new MouseEvent("contextmenu", { ...opts, buttons: 0 }));
+  })()`);
+}
+
+/** How long a --long-press step holds the touch down by default, absent --ms. */
+export const LONG_PRESS_DEFAULT_MS = 600;
+
+/** A real long-press on a selector: touch down at its centre, hold, then up — enough for a phone
+ *  UI's own long-press gesture (a touch/pointer hold timer) to fire, like opening a context sheet
+ *  with a finger. Needs touch emulation on (`Emulation.setTouchEmulationEnabled`; Chrome does not
+ *  dispatch touch events without it). Falls back to a JS pointerdown/pointerup pair, held the same
+ *  duration, when the element has no visible box. */
+async function longPressSelector(s: (method: string, params?: object) => Promise<any>, evaluate: (expr: string) => Promise<any>, selector: string, ms: number | undefined): Promise<void> {
+  const duration = Math.min(Math.max(1, Number(ms) || LONG_PRESS_DEFAULT_MS), 10_000);
+  const point = await centreOf(evaluate, selector);
+  if (point) {
+    await s("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await s("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: point.x, y: point.y }] });
+    await Bun.sleep(duration);
+    await s("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    return;
+  }
+  const sel = JSON.stringify(selector);
+  const opts = `{ bubbles: true, cancelable: true, view: window, pointerId: 1, isPrimary: true, pointerType: "touch" }`;
+  await evaluate(`(() => { const el = document.querySelector(${sel}); if (el) el.dispatchEvent(new PointerEvent("pointerdown", ${opts})); })()`);
+  await Bun.sleep(duration);
+  await evaluate(`(() => { const el = document.querySelector(${sel}); if (el) el.dispatchEvent(new PointerEvent("pointerup", ${opts})); })()`);
 }
 
 /** Enough of each named key for a page's keydown handler to recognise it — codes/keyCodes copied

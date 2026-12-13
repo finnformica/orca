@@ -1,13 +1,16 @@
 #!/usr/bin/env bun
-// `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--press <key>] [--type <text>]
-//  [--hover <sel>] [--scroll <y|sel>] [--wait <ms>] [--full-page] [--label before|after] [--out <file>]
-//  [--timeout <seconds>] [--console]` — the ONLY way a worker takes a screenshot. It asks the bridge's capped,
-// one-at-a-time browser (server/screenshot.ts) and prints the PNG's path as `shot: <path>`; never
-// start a browser yourself. --click/--press/--hover/--scroll/--wait run in the order given, after
-// the page (and --wait-for) is ready. --click is a real mouse click (move, press, release), so it
-// opens a Radix UI menu or trigger that only opens on pointerdown, not just `click`; --press sends a
-// named key (repeatable — e.g. `--click '[data-trigger]' --press ArrowDown --press Enter` to open a
-// menu and pick an item).
+// `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--right-click <sel>]
+//  [--long-press <sel> [--ms <n>]] [--press <key>] [--type <text>] [--hover <sel>] [--scroll <y|sel>]
+//  [--wait <ms>] [--full-page] [--label before|after] [--out <file>] [--timeout <seconds>] [--console]`
+// — the ONLY way a worker takes a screenshot. It asks the bridge's capped, one-at-a-time browser
+// (server/screenshot.ts) and prints the PNG's path as `shot: <path>`; never start a browser
+// yourself. --click/--right-click/--long-press/--press/--hover/--scroll/--wait run in the order
+// given, after the page (and --wait-for) is ready. --click is a real mouse click (move, press,
+// release), so it opens a Radix UI menu or trigger that only opens on pointerdown, not just `click`;
+// --right-click fires a real contextmenu event the same way, for a desktop context menu; --long-press
+// holds a touch down on the selector for --ms milliseconds (default 600) then releases, for a
+// phone's own long-press sheet; --press sends a named key (repeatable — e.g. `--click
+// '[data-trigger]' --press ArrowDown --press Enter` to open a menu and pick an item).
 //
 // The bridge streams one JSON line per queue update while this job waits its turn (several workers
 // can be shooting at once, and the bridge runs exactly one browser box-wide) — printed to stderr as
@@ -47,12 +50,20 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--out") out = value(i++, a);
   else if (a === "--timeout") timeoutS = Number(value(i++, a));
   else if (a === "--click") steps.push({ click: value(i++, a) });
+  else if (a === "--right-click") steps.push({ rightClick: value(i++, a) });
+  else if (a === "--long-press") steps.push({ longPress: value(i++, a) });
+  else if (a === "--ms") {
+    const v = Number(value(i++, a));
+    const last = steps[steps.length - 1] as Record<string, unknown> | undefined;
+    if (!last || !("longPress" in last)) { console.error("orca-shot: --ms needs a preceding --long-press"); process.exit(2); }
+    last.ms = v;
+  }
   else if (a === "--press") steps.push({ press: value(i++, a) });
   else if (a === "--type") steps.push({ type: value(i++, a) });
   else if (a === "--hover") steps.push({ hover: value(i++, a) });
   else if (a === "--scroll") { const v = value(i++, a); steps.push({ scroll: /^\d+$/.test(v) ? Number(v) : v }); }
   else if (a === "--wait") steps.push({ wait: Number(value(i++, a)) });
-  else if (a === "-h" || a === "--help") { console.log("usage: orca-shot <url> [--viewport WxH] [--dark] [--wait-for sel] [--click sel] [--press key] [--type text] [--hover sel] [--scroll y|sel] [--wait ms] [--full-page] [--label name] [--out file] [--timeout seconds] [--console]\n       orca-shot --preview [/path] [--pr N] [the same flags]\n  --preview shoots the repo's remote PR preview (push first; it waits for the deploy and signs in)\n  --console prints the page's exceptions, console errors and failed requests\n  --click is a real mouse click (opens Radix UI menus/triggers, which open on pointerdown)\n  --press sends a named key (Enter, Escape, ArrowDown, …), repeatable, ordered with --click\n  --type types text into the focused element (--click the field first)"); process.exit(0); }
+  else if (a === "-h" || a === "--help") { console.log("usage: orca-shot <url> [--viewport WxH] [--dark] [--wait-for sel] [--click sel] [--right-click sel] [--long-press sel] [--ms n] [--press key] [--type text] [--hover sel] [--scroll y|sel] [--wait ms] [--full-page] [--label name] [--out file] [--timeout seconds] [--console]\n       orca-shot --preview [/path] [--pr N] [the same flags]\n  --preview shoots the repo's remote PR preview (push first; it waits for the deploy and signs in)\n  --console prints the page's exceptions, console errors and failed requests\n  --click is a real mouse click (opens Radix UI menus/triggers, which open on pointerdown)\n  --right-click fires a real contextmenu event at the selector, for a desktop context menu\n  --long-press holds a touch down on the selector for --ms milliseconds (default 600), then releases\n  --press sends a named key (Enter, Escape, ArrowDown, …), repeatable, ordered with --click\n  --type types text into the focused element (--click the field first)"); process.exit(0); }
   else if (a.startsWith("--")) { console.error(`orca-shot: unknown flag ${a}`); process.exit(2); }
   else body.url = a;
 }
