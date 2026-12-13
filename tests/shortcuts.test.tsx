@@ -233,7 +233,11 @@ test("S1: C, O, ?, ⌘B and Esc work from the page — and never while typing in
   expect(q('[data-slot="sidebar"]')!.getAttribute("data-collapsed")).toBe("false");
   find().blur();
 
-  await press(document.body, "c");
+  { // DIAG (temporary)
+    const ev = new KeyboardEvent("keydown", { key: "c", bubbles: true, cancelable: true });
+    await act(async () => { document.body.dispatchEvent(ev); await flush(); await flush(); });
+    console.log("DIAG S1", JSON.stringify({ dialogs: document.querySelectorAll('[data-slot="add-new-dialog"]').length, openAttr: [...document.querySelectorAll<HTMLDialogElement>('[data-slot="add-new-dialog"]')].map((d) => d.open), atom: getDefaultStore().get(addNewOpenAtom), prevented: ev.defaultPrevented, active: document.activeElement?.tagName, bodyStyle: document.body.getAttribute("style"), inert: document.body.closest("[inert]") !== null, path: location.pathname, roots: document.body.children.length }));
+  }
   expect(dialogOpen("add-new-dialog")).toBe(true);
   await act(async () => { q<HTMLDialogElement>('[data-slot="add-new-dialog"]')!.close(); await flush(); });
   expect(dialogOpen("add-new-dialog")).toBe(false);
