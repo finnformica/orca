@@ -4,6 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { agentCommand, YIELD_HOOK, yieldCheck, yieldHookCommand } from "../server/agent";
 import { AUTOFIX_MARKER } from "../shared/agent";
 import { humanFirstIndex, isHumanQueued, shouldYield, YIELD_INSTRUCTION, YIELD_STOP_REASON, yieldHookOutput, yieldHookSettings, type QueuedLike } from "../shared/yield";
+import { native } from "./happydom";
 
 const worker = (instruction: string, extra: Partial<QueuedLike> = {}) => ({ repo: "web", branch: "feat-x", instruction, ...extra });
 const chief = (instruction: string, extra: Partial<QueuedLike> = {}) => ({ repo: "@orca", branch: "orchestrator", instruction, ...extra });
@@ -125,7 +126,7 @@ describe("bin/orca-yield-hook", () => {
     port: 0,
     async fetch(req) {
       seen.push(await req.json());
-      return Response.json(answer);
+      return native.Response.json(answer);
     },
   });
   afterAll(() => server.stop(true));
@@ -133,7 +134,7 @@ describe("bin/orca-yield-hook", () => {
     const proc = Bun.spawn([process.execPath, YIELD_HOOK, base, "run-7"], { stdin: "pipe", stdout: "pipe" });
     proc.stdin.write(stdin);
     proc.stdin.end();
-    const out = await new Response(proc.stdout).text();
+    const out = await new native.Response(proc.stdout).text();
     return { code: await proc.exited, out: JSON.parse(out) };
   };
   test("it posts the run id and the event, and prints the bridge's hook output", async () => {
