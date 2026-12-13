@@ -527,7 +527,7 @@ full-bleed in its card and follows the page's theme (`.log-themed` remaps the te
 light mode). Every conversation — the agent page's Chat tab, a card's modal, the orchestrator's panel
 and page — is ONE `ChatPanel` in ONE styling (bubbles; replies under the agent's name, `author`
 "Orchestrator" for it); only `size` (page | panel) and the composer's wiring differ. Shell (`components/Shell.tsx`): a collapsible left sidebar (instance switcher
-all/local/cloud scoping the pages, Find — the `F` key — which filters Agents, the nav Overview /
+all/local/cloud scoping the pages, Find — the `F` key — which filters Agents, the nav Tasks (`/`, the home page) / Overview /
 Agents / Previews / Integrations (`G I`) / Handoffs / Settings, then **Add New** as the last action, above the divider — a modal `<dialog>` holding the New-draft box
 (`C` opens it; it is the portal container for the composer's selects, since a modal leaves the rest
 of the page inert; sending closes it and leaves "Sent to … · Undo" for 6s; the typed draft persists) — and
@@ -594,7 +594,7 @@ and a spinner / dot for a base-branch preview — from one shared `/api/previews
 (`usePreviewList`). The
 orchestrator's side panel is rendered outside the shell (`App`'s `OrchestratorPanel`). Building blocks (card, ring,
 status dot, pill, details grid, line chart) are `components/console.tsx`.
-- **Overview** (`/`, `views/Overview.tsx`): a Usage card — Claude per window as ring + value / limit
+- **Overview** (`/overview`, `views/Overview.tsx`; `/` is the Tasks page since task-first phase 2): a Usage card — Claude per window as ring + value / limit
   rows (the fleet, every hydra login on expand) and Codex; it REPLACED the header usage meter — one
   card per machine (`views/Vitals.tsx`: a details grid plus CPU % / memory GB line graphs over
   6h/24h/7d from `/api/health/history`; it replaced the header's cloud chip), ONE Agents card with
@@ -868,7 +868,7 @@ repo get `CI_GATE_GUIDANCE` (only the touched tests, then push). The look is RES
   PR — a dry-run report unless confirmed, same safety, no grace period.
 
 Agent runs are killed on discard and on server shutdown (SIGINT/SIGTERM) so restarts don't orphan
-them. Routing: `/` = board, `/{repo}/prs/:n[/chat|/files|/preview]` = PR detail (an old `/checks` lands on Overview),
+them. Routing: `/` = the Tasks page, `/tasks/:id` = a task, `/overview` = the Overview, `/{repo}/prs/:n[/chat|/files|/preview]` = PR detail (an old `/checks` lands on Overview),
 `/{repo}/local/:branch[/files|/preview]` = local-session detail.
 
 **Terminal (the conversation)** — `web/src/components/Terminal.tsx`'s `TerminalDialog` is a modal
@@ -1324,7 +1324,17 @@ branch's PRs. Store `server/tasks.ts`, rules `shared/tasks.ts`, verb `server/tas
 task with an open PR is "awaiting delivery". `orca task done` needs a delivery record (a PR, a
 `--report` or `--no-pr`). `orca spawn` with no `--task` makes a task; `spawn` / `send --task <id>`
 link the worker. A task's PRs include the PRs of its live agents' branches (open, or settled after
-the task was made). `task list|show` read (ask); other subcommands need work. No Tasks page yet.
+the task was made). `task list|show` read (ask); other subcommands need work.
+**The Tasks page is the home page** (`/`, `views/Tasks.tsx`, rules pure in `lib/taskView.ts`; the
+Overview moved to `/overview`, `G O`; Tasks is `G T`). One row per task: shown state, kind, owner,
+agents (each opens its chat: a worker's agent page Chat tab, a named agent's tab in the orchestrator's
+panel, and a session with no board row — an errand, a closed worker — its turns in the conversation
+modal, whose composer refuses and points to the orchestrator) and PRs (number to GitHub, state, the board's CI chip). Filters (status = shown state, kind,
+repo, owner) and Show done live in the URL; finished = shown `done` or `closed without delivery`, so a
+done task that awaits its PR still shows. It reads open tasks AND `status=done` (two reads, so old
+done tasks never push an open one past the server's limit), every 10 s and whenever the board's rows
+change. `/tasks/<id>`: text, note, report, agents, PRs, status, Mark done (the delivery rule), Reopen,
+link and unlink. New task is a dialog (title, text, kind, repo).
 **Tasks from user messages** (§13): `orca spawn` / `orca task add` in a wake the user's message
 started link the task to that message (`source`: `queued_message` ids + wake run id, a hidden marker
 line in `task.text`, no schema change; `shared/taskSource.ts`, `server/taskSource.ts`), and a spawn's

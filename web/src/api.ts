@@ -11,6 +11,7 @@ import type { ActivityRow as MemoryActivityRow, LinkedMemory } from "../../serve
 import type { ScheduledWake } from "../../server/scheduledWake";
 import type { CoreSelection, Memory, MemoryRevision, ReflectionPass } from "../../shared/memory";
 import type { AgentDef, AgentTools } from "../../shared/agents";
+import type { TaskKind, TaskView } from "../../shared/tasks";
 import { rememberAgentNames } from "../../shared/rooms";
 import type { AgentOutcome, AgentProvider, AgentStep, AgentTurn, TurnCheck } from "../../shared/agent";
 import type { Notification } from "../../shared/notifications";
@@ -214,6 +215,18 @@ export const api = {
   memoryCore: (agent = ""): Promise<MemoryCore> => get(`/api/memory/core${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`).then(res),
   writeMemory: (body: { owner: string; title: string; body: string; tags?: string[]; importance?: number }): Promise<{ memory: Memory }> => post("/api/memory", body),
   changeMemory: (id: number, body: Record<string, unknown> & { action: "edit" | "pin" | "unpin" | "trust" | "state" | "revert" }): Promise<{ memory: Memory }> => post(`/api/memory/${id}`, body),
+  // The Tasks page (server/taskRoutes.ts). Open tasks, plus the done ones: a done task with an open PR
+  // still awaits delivery, and the open list alone never shows it. Two reads, so old done tasks
+  // never push an open one past the server's limit.
+  tasks: async (): Promise<TaskView[]> => {
+    const [open, done] = await Promise.all([get("/api/tasks").then(res), get("/api/tasks?status=done").then(res)]) as { tasks: TaskView[] }[];
+    return [...open!.tasks, ...done!.tasks.filter((d) => !open!.tasks.some((t) => t.id === d.id))];
+  },
+  task: (id: number): Promise<{ task: TaskView }> => get(`/api/tasks/${id}`).then(res),
+  createTask: (body: { title: string; text?: string; kind?: TaskKind; repo?: string }): Promise<{ task: TaskView }> => post("/api/tasks", body),
+  updateTask: (id: number, body: { status?: "pending" | "in_progress" | "done"; note?: string; report?: string; noPr?: boolean; title?: string; text?: string; kind?: TaskKind; repo?: string | null }): Promise<{ task: TaskView }> =>
+    post(`/api/tasks/${id}`, body),
+  linkTask: (id: number, body: { agents?: string[]; prs?: string[]; remove?: boolean }): Promise<{ task: TaskView }> => post(`/api/tasks/${id}/link`, body),
   handoffs: (): Promise<{ self: string; packs: PackView[] }> => get("/api/handoffs").then(res),
   /** One pack; null once it is deleted (404). */
   handoffPack: (id: string): Promise<{ self: string; pack: PackView } | null> => get(`/api/handoffs/${encodeURIComponent(id)}`).then((r) => (r.status === 404 ? null : res(r))),

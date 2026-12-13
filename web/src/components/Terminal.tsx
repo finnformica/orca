@@ -31,7 +31,7 @@ import { useRoute } from "@/lib/route";
 // composer to send the next message. It is NOT a live shell; it renders GET /api/turns, so nothing
 // tmux is involved. The native <dialog> gives the backdrop, ESC-close and focus trap for free, and
 // ChatPanel mounts ONLY while open so its poll/composer aren't running behind a closed dialog.
-export function TerminalDialog({ row, open, onClose }: { row: Row; open: boolean; onClose: () => void }) {
+export function TerminalDialog({ row, open, onClose, send }: { row: Row; open: boolean; onClose: () => void; send?: (text: string, images: File[]) => Promise<void> }) {
   const ref = useRef<HTMLDialogElement>(null);
   const swipe = useSwipeToDismiss("bottom", () => ref.current, onClose, { enabled: useNarrow() }); // a phone's sheet: swipe its header down (the chat scrolls on its own)
   useEffect(() => {
@@ -61,7 +61,7 @@ export function TerminalDialog({ row, open, onClose }: { row: Row; open: boolean
             <X className="size-4" />
           </Button>
         </div>
-        <div className="min-h-0 flex-1">{open && <ChatPanel row={row} />}</div>
+        <div className="min-h-0 flex-1">{open && <ChatPanel row={row} send={send} />}</div>
       </div>
     </dialog>
   );

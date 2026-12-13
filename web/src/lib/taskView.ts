@@ -1,0 +1,105 @@
+// The Tasks page's rules (docs/design/task-first.md, phase 2), pure so a test drives them without a
+// DOM: the view in the URL, the filter, the order, the facets and where each linked agent's chat is.
+// The shown state itself is shared/tasks.ts `taskShownState`; the server computes it.
+import { TASK_KINDS, taskRef, type TaskAgentLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
+import { AGENTS_REPO, agentOfBranch } from "../../../shared/integrations";
+import { ERRAND_REPO } from "../../../shared/errands";
+import { detailPath } from "../workstream";
+
+/** Every shown state, in the order the page lists them (work in hand first, finished last). */
+export const SHOWN_STATES: TaskShownState[] = ["in progress", "awaiting delivery", "checking delivery", "pending", "closed without delivery", "done"];
+/** The owner value of a task with no owner agent: the user. */
+export const USER_OWNER = "user";
+
+export type TaskQuery = { status: TaskShownState[]; kind: string[]; repo: string[]; owner: string[]; done: boolean };
+export const EMPTY_TASK_QUERY: TaskQuery = { status: [], kind: [], repo: [], owner: [], done: false };
+
+const many = (p: URLSearchParams, k: string) => (p.get(k) ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+/** `?status=in progress,pending&kind=code&repo=r&owner=chief&done=1` → a query. Unknown values drop. */
+export function parseTaskQuery(search: string): TaskQuery {
+  const p = new URLSearchParams(search);
+  return {
+    status: many(p, "status").filter((s): s is TaskShownState => (SHOWN_STATES as string[]).includes(s)),
+    kind: many(p, "kind").filter((k) => (TASK_KINDS as readonly string[]).includes(k)),
+    repo: many(p, "repo"),
+    owner: many(p, "owner"),
+    done: p.get("done") === "1",
+  };
+}
+
+/** The query as a URL search ("" for the default view), so a filtered view is a link. */
+export function taskQueryString(q: TaskQuery): string {
+  const p = new URLSearchParams();
+  if (q.status.length) p.set("status", q.status.join(","));
+  if (q.kind.length) p.set("kind", q.kind.join(","));
+  if (q.repo.length) p.set("repo", q.repo.join(","));
+  if (q.owner.length) p.set("owner", q.owner.join(","));
+  if (q.done) p.set("done", "1");
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+/** Finished: delivered, or closed with no delivery. The default view hides these. A stored-done
+ *  task that still awaits its PR is NOT finished: it shows. */
+export const taskFinished = (t: Pick<TaskView, "shown">): boolean => t.shown === "done" || t.shown === "closed without delivery";
+
+const ownerOf = (t: Pick<TaskView, "owner">) => t.owner ?? USER_OWNER;
+
+/** The tasks the view shows, AND across families and OR within one, in page order: by shown state
+ *  (SHOWN_STATES), then the newest change first. A status filter that names a finished state shows
+ *  it even with done hidden. */
+export function filterTasks(tasks: TaskView[], q: TaskQuery): TaskView[] {
+  return tasks
+    .filter((t) => (q.status.length ? q.status.includes(t.shown) : q.done || !taskFinished(t)))
+    .filter((t) => !q.kind.length || q.kind.includes(t.kind))
+    .filter((t) => !q.repo.length || q.repo.includes(t.repo ?? ""))
+    .filter((t) => !q.owner.length || q.owner.includes(ownerOf(t)))
+    .sort((a, b) => SHOWN_STATES.indexOf(a.shown) - SHOWN_STATES.indexOf(b.shown) || b.updatedAt - a.updatedAt || b.id - a.id);
+}
+
+/** Each filter family's choices with their counts over every loaded task (repo "" = no repo). */
+export function taskFacets(tasks: TaskView[]): { repo: [string, number][]; owner: [string, number][]; kind: [string, number][]; status: [string, number][]; finished: number } {
+  const count = (vals: string[]) => [...vals.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map<string, number>())]
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  return {
+    repo: count(tasks.map((t) => t.repo ?? "")),
+    owner: count(tasks.map(ownerOf)),
+    kind: count(tasks.map((t) => t.kind)),
+    status: SHOWN_STATES.map((s) => [s, tasks.filter((t) => t.shown === s).length] as [string, number]).filter(([, n]) => n > 0),
+    finished: tasks.filter(taskFinished).length,
+  };
+}
+
+/** Where a linked agent's chat is: a named agent (`@orca`) opens the orchestrator's panel on its tab;
+ *  a worker on the board opens its agent page's Chat tab (a PR's page when the board has its PR). A
+ *  session with no board row (an errand under `@errand`, or a closed worker) has no agent page: its
+ *  recorded turns open in the conversation modal (`chat`). */
+export type AgentTarget = { agent: string } | { path: string } | { chat: { repo: string; branch: string } };
+export function agentTarget(a: Pick<TaskAgentLink, "repo" | "branch">, rows: { repo: string; branch: string; lane?: string; prNumber?: number }[]): AgentTarget {
+  if (a.repo === AGENTS_REPO) return { agent: agentOfBranch(a.branch) };
+  const row = rows.find((r) => r.repo === a.repo && r.branch === a.branch);
+  const base = row && detailPath(row);
+  return base ? { path: `${base}/chat` } : { chat: { repo: a.repo, branch: a.branch } };
+}
+
+/** A linked agent's label: the named agent, else the card's title, else the branch. */
+export function agentLabel(a: Pick<TaskAgentLink, "repo" | "branch">, rows: { repo: string; branch: string; title?: string }[]): string {
+  if (a.repo === AGENTS_REPO) return agentOfBranch(a.branch);
+  if (a.repo === ERRAND_REPO) return `errand ${a.branch}`;
+  return rows.find((r) => r.repo === a.repo && r.branch === a.branch)?.title || a.branch;
+}
+
+/** The agent ref `orca task link --agent` and POST /api/tasks/<id>/link take for a linked agent. */
+export const agentRef = (a: Pick<TaskAgentLink, "repo" | "branch">): string => (a.repo === AGENTS_REPO ? agentOfBranch(a.branch) : `${a.repo}/${a.branch}`);
+
+/** A shown state's pill tone. */
+export const shownTone = (s: TaskShownState): "default" | "blue" | "green" | "amber" | "red" | "purple" =>
+  s === "in progress" ? "blue" : s === "awaiting delivery" || s === "checking delivery" ? "purple" : s === "done" ? "green" : s === "closed without delivery" ? "red" : "default";
+
+/** A PR's state as the page writes it: open, merged, closed, or not synced (no pr_state row yet). */
+export const prStateLabel = (state?: string): string => (state ? state.toLowerCase() : "not synced");
+
+/** The detail page of a task. */
+export const taskPath = (id: number): string => `/tasks/${id}`;
+export { taskRef };

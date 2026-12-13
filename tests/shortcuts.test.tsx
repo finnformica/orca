@@ -68,7 +68,7 @@ describe("the shortcut matcher", () => {
     expect(matchShortcut({ key: "n" }, false, true, false)).toBe("notifications");
     // Every page chord is in the table with its destination, and labels as two keycaps.
     expect(SHORTCUTS.filter((s) => s.chord).map((s) => [s.id, s.to])).toEqual([
-      ["goOverview", "/"], ["goAgents", "/agents"], ["goBoard", "/board"], ["goInbox", "/inbox"], ["goMemory", "/memory"], ["goPreviews", "/previews"], ["goIntegrations", "/integrations"], ["goHandoffs", "/handoffs"], ["goSettings", "/settings"],
+      ["goTasks", "/"], ["goOverview", "/overview"], ["goAgents", "/agents"], ["goBoard", "/board"], ["goInbox", "/inbox"], ["goMemory", "/memory"], ["goPreviews", "/previews"], ["goIntegrations", "/integrations"], ["goHandoffs", "/handoffs"], ["goSettings", "/settings"],
     ]);
     expect(shortcutKeys("goAgents", true)).toEqual(["G", "A"]);
     expect(shortcutLabel("goSettings")).toBe("G then S");
@@ -283,7 +283,7 @@ test("S1: C, O, ?, ⌘B and Esc work from the page — and never while typing in
   // The page chords under their own Navigation heading.
   const nav = help.querySelector('[data-group="Navigation"]')!;
   expect(nav.querySelector("h3")!.textContent).toBe("Navigation");
-  expect([...nav.querySelectorAll("li [data-shortcut]")].map((k) => k.getAttribute("data-shortcut"))).toEqual(["goOverview", "goAgents", "goBoard", "goInbox", "goMemory", "goPreviews", "goIntegrations", "goHandoffs", "goSettings"]);
+  expect([...nav.querySelectorAll("li [data-shortcut]")].map((k) => k.getAttribute("data-shortcut"))).toEqual(["goTasks", "goOverview", "goAgents", "goBoard", "goInbox", "goMemory", "goPreviews", "goIntegrations", "goHandoffs", "goSettings"]);
   expect(help.querySelector('[data-group="General"] [data-shortcut="goAgents"]')).toBeNull();
 
   // The tooltips carry the keys too.
@@ -479,12 +479,12 @@ describe("narrow screen: every orchestrator entry navigates instead of opening t
 
 test("S9: G then a letter goes to the page — and never also fires that letter's own shortcut", async () => {
   await mount("/");
-  for (const [key, path] of [["a", "/agents"], ["p", "/previews"], ["i", "/integrations"], ["s", "/settings"], ["o", "/"]] as const) {
+  for (const [key, path] of [["a", "/agents"], ["p", "/previews"], ["i", "/integrations"], ["s", "/settings"], ["o", "/overview"], ["t", "/"]] as const) {
     await press(document.body, "g");
     await press(document.body, key);
     expect(location.pathname).toBe(path);
   }
-  // G O went to Overview: the orchestrator didn't open. G A didn't open quick ask, nor G C / G F anything.
+  // G O went to Overview and G T to Tasks: the orchestrator didn't open. G A didn't open quick ask, nor G C / G F anything.
   expect(panel()).toBeNull();
   expect(quickAsk()).toBeNull();
   await press(document.body, "g");
@@ -524,7 +524,7 @@ test("S9: G then a letter goes to the page — and never also fires that letter'
 test("S10: every sidebar page shows its G chord — always-visible keycaps expanded, in the tooltip collapsed — and the palette's pages carry them", async () => {
   await mount("/");
   const items = () => [...document.querySelectorAll<HTMLElement>('nav[aria-label="Main"] button')];
-  const expected: [string, ShortcutId][] = [["Overview", "goOverview"], ["Agents", "goAgents"], ["Board", "goBoard"], ["Inbox", "goInbox"], ["Memory", "goMemory"], ["Previews", "goPreviews"], ["Integrations", "goIntegrations"], ["Handoffs", "goHandoffs"], ["Settings", "goSettings"]];
+  const expected: [string, ShortcutId][] = [["Tasks", "goTasks"], ["Overview", "goOverview"], ["Agents", "goAgents"], ["Board", "goBoard"], ["Inbox", "goInbox"], ["Memory", "goMemory"], ["Previews", "goPreviews"], ["Integrations", "goIntegrations"], ["Handoffs", "goHandoffs"], ["Settings", "goSettings"]];
   expect(items().map((b) => b.querySelector('[data-slot="nav-label"]')!.textContent)).toEqual(expected.map(([l]) => l));
   for (const [i, b] of items().entries()) {
     const id = expected[i]![1];
@@ -548,7 +548,7 @@ test("S10: every sidebar page shows its G chord — always-visible keycaps expan
   // The palette's Go-to pages: the chord in the row's shortcut slot.
   await press(document.body, "k", MOD);
   const pal = q('[data-slot="command-palette"]')!;
-  for (const [to, id] of [["/", "goOverview"], ["/agents", "goAgents"], ["/inbox", "goInbox"], ["/previews", "goPreviews"], ["/integrations", "goIntegrations"], ["/settings", "goSettings"]]) {
+  for (const [to, id] of [["/", "goTasks"], ["/overview", "goOverview"], ["/agents", "goAgents"], ["/inbox", "goInbox"], ["/previews", "goPreviews"], ["/integrations", "goIntegrations"], ["/settings", "goSettings"]]) {
     expect(keycaps(pal.querySelector(`[role="option"][data-id="page:${to}"] [data-shortcut="${id}"]`))).toEqual(shortcutKeys(id as ShortcutId));
   }
 });

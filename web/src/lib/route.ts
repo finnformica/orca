@@ -4,8 +4,10 @@ import { useSyncExternalStore } from "react";
 
 export type PrTab = "overview" | "chat" | "files" | "checks" | "preview";
 export type LocalTab = "overview" | "chat" | "files" | "preview";
-/** The console's top-level pages, in the sidebar's order. "overview" is the Overview at "/". */
+/** The console's top-level pages, in the sidebar's order. "tasks" is the Tasks page at "/" (the home
+ *  page since task-first phase 2); the Overview moved to "/overview". */
 export const PAGES = [
+  "overview",
   "agents",
   "board",
   "inbox",
@@ -22,19 +24,21 @@ export type Page = (typeof PAGES)[number];
 export const REDIRECTS: Record<string, string> = {
   "/repos": "/settings#repos",
   "/github": "/settings#github",
-  "/usage": "/",
+  "/usage": "/overview",
+  "/tasks": "/",
   "/settings/integrations": "/integrations",
 };
 export const redirectFor = (pathname: string): string | undefined => REDIRECTS[pathname.replace(/\/+$/, "") || "/"];
 export type Route =
-  | { name: "overview" }
+  | { name: "tasks" }
+  | { name: "task"; id: number }
   | { name: Page }
   | { name: "orchestrator" }
   | { name: "pr"; repo: string; number: number; sub: PrTab }
   | { name: "local"; repo: string; branch: string; sub: LocalTab };
 
 function parse(): Route {
-  // overview at "/"; the console pages at /agents, /integrations, /settings…; the orchestrator's own
+  // the Tasks page at "/" and a task at /tasks/{id}; the console pages at /overview, /agents, /integrations, /settings…; the orchestrator's own
   // routed page (narrow screens) at /orchestrator; PR detail at /{repo}/prs/{n}[/files|/checks];
   // local-session detail at /{repo}/local/{branch}[/files|/preview] (branch is URI-encoded — may contain "/")
   const to = redirectFor(location.pathname);
@@ -46,9 +50,10 @@ function parse(): Route {
   if (parts[1] === "local" && parts[2]) {
     return { name: "local", repo: parts[0]!, branch: decodeURIComponent(parts[2]), sub: (parts[3] as LocalTab) ?? "overview" };
   }
+  if (parts[0] === "tasks" && parts.length === 2 && /^t?\d+$/i.test(parts[1]!)) return { name: "task", id: Number(parts[1]!.replace(/^t/i, "")) };
   if (parts[0] === "orchestrator" && parts.length === 1) return { name: "orchestrator" };
   if ((PAGES as readonly string[]).includes(parts[0] ?? "") && parts.length === 1) return { name: parts[0] as Page };
-  return { name: "overview" };
+  return { name: "tasks" };
 }
 
 const listeners = new Set<() => void>();

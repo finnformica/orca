@@ -215,7 +215,7 @@ describe("the phone layout (390px, touch)", () => {
     await mount("/", true);
     const bar = $('[data-slot="bottom-bar"]')!;
     const items = [...bar.querySelectorAll("button")];
-    expect(items.map((b) => b.textContent)).toEqual(["Overview", "Agents", "New agent", "Orca", "Settings"]);
+    expect(items.map((b) => b.textContent)).toEqual(["Tasks", "Agents", "New agent", "Orca", "Settings"]);
     expect(bar.className).toContain("md:hidden"); // never on a desktop-width screen
     expect(bar.className).toContain("safe-area-inset-bottom");
     expect($('[data-slot="topbar-mark"]')!.className).toContain("md:hidden");
@@ -224,7 +224,7 @@ describe("the phone layout (390px, touch)", () => {
     expect($('[data-slot="quick-ask"]')!.className).toContain("max-md:hidden"); // …and the pill folds into the bottom bar's Orchestrator
     expect($('button[aria-label="Open menu"]')).toBeNull(); // no hamburger — Overview replaced it in the bar
     expect($('[data-slot="sidebar"]')!.className).toContain("max-md:hidden"); // the off-canvas drawer is gone too
-    // Overview is current on "/"; New agent is the centred, third of five items.
+    // Tasks (the home page) is current on "/"; New agent is the centred, third of five items.
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     expect(items[2]!.textContent).toBe("New agent");
     await click(items.find((b) => b.textContent === "Agents")!);

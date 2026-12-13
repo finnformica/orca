@@ -1,6 +1,7 @@
 // E2E for the console shell (App + components/Shell): Vercel's left sidebar — the Orca mark with the
 // instance switcher, Find, the nav (Overview, Agents, Repos, Usage, Settings), you at the foot and a
-// persisted collapse — and a top bar with the breadcrumb. "/" is the Overview; Agents is the list.
+// persisted collapse — and a top bar with the breadcrumb. "/" is the Tasks page; the Overview is at
+// /overview; Agents is the list.
 // Driven against the fake api (tests/apiFake.ts), rendered into a real DOM.
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
@@ -18,7 +19,7 @@ import { navigate } from "@/lib/route";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Every test file shares one process and one URL: an earlier file can leave a PR page open
-// (e.g. /r/prs/7/chat). Start on "/" like afterEach does, so the first test sees the Overview.
+// (e.g. /r/prs/7/chat). Start on "/" like afterEach does, so the first test sees the home page.
 beforeAll(async () => { await store.configReady; await act(async () => navigate("/")); });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -58,8 +59,11 @@ const pointerdown = async (el: Element) => { await act(async () => { el.dispatch
 const key = async (el: Element, k: string) => { await act(async () => { el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); await flush(); await flush(); }); };
 
 describe("console shell", () => {
-  test("'/' is the Overview: usage, the agents snapshot, instances and recent activity — not the kanban grid", async () => {
+  test("'/' is the Tasks page; /overview is the Overview: usage, the agents snapshot, instances and recent activity — not the kanban grid", async () => {
     await mount();
+    expect(container!.querySelector('[data-slot="tasks-page"]')).not.toBeNull();
+    expect(crumb()).toContain("Tasks");
+    await act(async () => { navigate("/overview"); await flush(); await flush(); });
     for (const slot of ["usage-card", "agents-card", "recent-activity"]) expect(container!.querySelector(`[data-slot="${slot}"]`)).not.toBeNull();
     expect(container!.querySelector('[data-slot^="instance-"]')).not.toBeNull();
     expect(gridEl()).toBeNull();
@@ -144,9 +148,9 @@ describe("console shell", () => {
     expect(sidebar.querySelector('[data-slot="server-menu"], [data-slot="instance-switcher"]') === null).toBe(true);
     expect(sidebar.querySelector('input[aria-label="Find agents"]')).not.toBeNull();
     const items = [...sidebar.querySelectorAll('nav[aria-label="Main"] button')].map(navLabel);
-    expect(items).toEqual(["Overview", "Agents", "Board", "Inbox", "Memory", "Previews", "Integrations", "Handoffs", "Settings"]);
-    expect(navItem("Overview").getAttribute("aria-current")).toBe("page");
-    for (const [label, path, slot] of [["Agents", "/agents", "workstream-list"], ["Inbox", "/inbox", "inbox-unread"], ["Integrations", "/integrations", "integrations-page"], ["Settings", "/settings", "settings-appearance"]] as const) {
+    expect(items).toEqual(["Tasks", "Overview", "Agents", "Board", "Inbox", "Memory", "Previews", "Integrations", "Handoffs", "Settings"]);
+    expect(navItem("Tasks").getAttribute("aria-current")).toBe("page");
+    for (const [label, path, slot] of [["Overview", "/overview", "usage-card"], ["Agents", "/agents", "workstream-list"], ["Inbox", "/inbox", "inbox-unread"], ["Integrations", "/integrations", "integrations-page"], ["Settings", "/settings", "settings-appearance"]] as const) {
       await click(navItem(label));
       expect(location.pathname).toBe(path);
       expect(navItem(label).getAttribute("aria-current")).toBe("page");
@@ -156,6 +160,7 @@ describe("console shell", () => {
   });
 
   test("the instance scope scopes the pages to one machine, and remembers it", async () => {
+    navigate("/overview");
     await mount();
     getDefaultStore().set(instanceScopeAtom, "cloud");
     await act(flush);
