@@ -12,7 +12,7 @@ import { App } from "@/App";
 import { orchestratorActivityAtom, orchestratorOpenAtom, quickAskOpenAtom, sidebarCollapsedAtom } from "@/lib/atoms";
 import { navigate } from "@/lib/route";
 import { MORPH_MS, SENT_FLASH_MS } from "@/components/QuickAsk";
-import { joinMessages, unlandedSends } from "@/workstream";
+import { joinMessages, newTaskMessage, NEW_TASK_MARKER, unlandedSends } from "@/workstream";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => store.configReady);
@@ -72,7 +72,7 @@ test("Q1: the pill is on every page; it opens a box that sends on Enter without 
   expect(panelOpen()).toBe(false);
   await type(input(), "rebase everything that is behind");
   await enter(input());
-  expect(apiFake.orchestratorMessages).toEqual([{ text: "rebase everything that is behind", attachments: [] }]);
+  expect(apiFake.orchestratorMessages).toEqual([{ text: "[new task]\n\nrebase everything that is behind", attachments: [] }]); // every send is a new task ask
   const sent = $('[data-slot="quick-ask-sent"]')!;
   expect(sent.textContent).toContain("Sent");
   expect(sent.getAttribute("role")).toBe("status");
@@ -130,7 +130,7 @@ test("Q4: one surface morphs pill ↔ box (width, height, radius; none under red
   expect(surface().dataset.state).toBe("open");
   expect(cls()).toEqual(expect.arrayContaining(["h-auto", "rounded-xl", "w-[min(560px,calc(100%-2rem))]"]));
   const box = $('[data-slot="quick-ask-box"]')!;
-  expect(input().placeholder).toBe("Ask Orca...");
+  expect(input().placeholder).toBe("Ask Orca for a new task...");
   expect(box.querySelector('[aria-label="Close quick ask"]')).toBeNull(); // no ✕
   expect(box.textContent).not.toContain("Open full chat"); // no footer
   expect(box.textContent).not.toContain("One message, no history");
@@ -189,7 +189,7 @@ test("Q5: a send is optimistic — cleared, still open and focused at once; quic
   }
   expect(apiFake.orchestratorMessages.length).toBeLessThan(3); // still in flight: nothing waited on it
   await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
-  expect(apiFake.orchestratorMessages.map((m) => m.text)).toEqual(["first task", "second task", "third task"]);
+  expect(apiFake.orchestratorMessages.map((m) => m.text)).toEqual(["first task", "second task", "third task"].map(newTaskMessage));
 });
 
 test("Q6: a busy orchestrator queues the message — no error, nothing blocked", async () => {
@@ -201,7 +201,7 @@ test("Q6: a busy orchestrator queues the message — no error, nothing blocked",
   await type(input(), "and then ship it");
   await enter(input());
   await act(async () => { await flush(); await flush(); });
-  expect(apiFake.orchestratorMessages.map((m) => m.text)).toEqual(["when you're done, rebase", "and then ship it"]);
+  expect(apiFake.orchestratorMessages.map((m) => m.text)).toEqual(["when you're done, rebase", "and then ship it"].map(newTaskMessage));
   expect($('[data-slot="chat-composer-error"]')).toBeNull();
   expect(input().value).toBe("");
 });
@@ -278,7 +278,7 @@ test("Q9: the box is the shared composer — @ opens the PR picker (# does not);
   expect(surface().dataset.state).toBe("open");
   // Enter sends it, as anywhere.
   await enter(input());
-  expect(apiFake.orchestratorMessages).toEqual([{ text: "look at #6101 @fi", attachments: [] }]);
+  expect(apiFake.orchestratorMessages).toEqual([{ text: newTaskMessage("look at #6101 @fi"), attachments: [] }]);
 });
 
 test("Q7: the pill is centred on the page card — its strip spans the card, collapsed or expanded nav, so it moves with the card's edges", async () => {
@@ -401,4 +401,10 @@ test("Q12: unlandedSends — a send is drawn until a RUNNING turn carries it (an
   expect(unlandedSends([a, c], [], [{ instruction: "third\n\nAttached: x.png" }])).toEqual([a]);
   // A FINISHED turn with the same text is an earlier send of it: the new one still shows.
   expect(unlandedSends([a], [{ instruction: "first", finishedAt: 5 }], [])).toEqual([a]);
+});
+
+test("Q-task: the marker is one line over the user's words, and a file-only send is the marker alone", () => {
+  expect(NEW_TASK_MARKER).toBe("[new task]");
+  expect(newTaskMessage("  fix the login page \n")).toBe("[new task]\n\nfix the login page");
+  expect(newTaskMessage("")).toBe("[new task]");
 });

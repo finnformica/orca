@@ -1211,6 +1211,13 @@ export const NEW_DRAFT_MARKER = "[new draft]";
 export const newDraftMessage = (repo: string, prompt: string, instance?: string): string =>
   `${NEW_DRAFT_MARKER} repo: ${repo}${instance ? ` on: ${instance}` : ""}\n\n${prompt}`;
 
+// What the task entry sends (the Ask box, which the Tasks page's New task opens too): the user's own
+// words under this marker line, attachments as for any message. The orchestrator makes the task from
+// it and decides the repo, kind and owner, or asks the user (TASKS_FROM_USER). Plain text, so the
+// queue row needs no new column.
+export const NEW_TASK_MARKER = "[new task]";
+export const newTaskMessage = (text: string): string => `${NEW_TASK_MARKER}\n\n${text.trim()}`.trimEnd();
+
 /** Where a New-draft-box submission starts (the box no longer offers a picker). A direct launch
  *  (a model chosen) always starts on the instance named "local", when one is configured, else the
  *  repo's own default — moving to cloud afterwards is the card's "Move to" control, not this. Left
@@ -2266,6 +2273,11 @@ export const TASKS_FROM_USER = [
   "that started this wake, and a spawn gives the worker the user's own words. When the wake holds several messages,",
   "name the right one with `--source <id>`. A change to work that already has a task is `orca send --task <id>`, not",
   "a new task. Use `--source none` for a task that does not come from the user's words.",
+  `A message that opens with \`${NEW_TASK_MARKER}\` comes from the user's task entry (the Ask box, New task). It is ALWAYS a new task:`,
+  "make exactly ONE task for it, with `orca task add` or `orca spawn`. The user gives only words and files. You decide the repo,",
+  "the kind and the owner from the words and the board. When the repo or the work is not clear, ask the user one short question",
+  "first, and make the task when they answer (`--source` with both message ids). An answer to your question that also",
+  `opens with \`${NEW_TASK_MARKER}\` belongs to that ask: do not make a second task for it.`,
 ].join("\n");
 
 export function commandsFor(verbs: readonly string[]): string {

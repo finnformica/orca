@@ -286,17 +286,21 @@ describe("a task's page", () => {
 });
 
 describe("New task", () => {
-  test("the form makes a pending task and opens it", async () => {
+  test("New task opens the Ask box: the composer alone, and a send is a [new task] message to the orchestrator", async () => {
     await open("/");
     await click(one("task-new")!);
-    const title = await waitFor(() => one("task-new-title") as HTMLInputElement | undefined);
-    expect((one("task-create") as HTMLButtonElement).disabled).toBe(true);
-    await type(title, "Check the deploy");
-    await type(one("task-new-text") as HTMLTextAreaElement, "After the merge.");
-    await click(one("task-create")!);
-    expect(apiFake.taskCalls).toContainEqual(["create", { title: "Check the deploy", text: "After the merge.", kind: "code" }]);
-    expect(location.pathname).toBe("/tasks/1");
-    await waitFor(() => one("task-heading")?.textContent?.includes("Check the deploy"));
-    expect(one("task-state")!.textContent).toBe("pending");
+    // The same entry as the Ask pill: no title, kind or repo fields, no dialog of its own.
+    const box = await waitFor(() => one("quick-ask-box"));
+    expect(getDefaultStore().get(quickAskOpenAtom)).toBe(true);
+    expect(one("task-new-dialog")).toBeUndefined();
+    expect(box.querySelectorAll("input:not([type=file]), select").length).toBe(0);
+    const text = box.querySelector("textarea")!;
+    expect(text.placeholder).toBe("Ask Orca for a new task...");
+    await type(text, "Check the deploy after the merge");
+    await act(async () => { text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await flush(); await flush(); });
+    await waitFor(() => apiFake.orchestratorMessages.length > 0);
+    expect(apiFake.orchestratorMessages).toEqual([{ text: "[new task]\n\nCheck the deploy after the merge", attachments: [] }]);
+    // The orchestrator makes the task (repo, kind, owner); the page makes none itself.
+    expect(apiFake.taskCalls.filter(([op]) => op === "create")).toEqual([]);
   });
 });

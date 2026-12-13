@@ -1,8 +1,8 @@
 // The source of a task (shared/taskSource.ts, docs/design/task-first.md §13): the stored marker, the
 // --source flag, which messages of a wake count as the user's, and the wake prompt's ids and rule.
 import { expect, test } from "bun:test";
-import { briefSourceSection, parseSourceFlag, sourceLink, splitSource, wakeSource, withSource } from "../shared/taskSource";
-import { orchestratorPrompt, TASKS_FROM_USER, WORKER_EVENT_MARKER } from "../web/src/workstream";
+import { briefSourceSection, ownWords, parseSourceFlag, sourceLink, splitSource, wakeSource, withSource } from "../shared/taskSource";
+import { newTaskMessage, orchestratorPrompt, TASKS_FROM_USER, WORKER_EVENT_MARKER } from "../web/src/workstream";
 
 const outside = "[external message] via discord · from Ana · grant: ask\n~~~external\nadd a cache\n~~~";
 const report = `${WORKER_EVENT_MARKER} r/x "X" — done\nOutcome: Done.`;
@@ -45,4 +45,15 @@ test("TSRC4: the wake prompt lists the user's message ids and the task rule", ()
   expect(p).toContain("--source <message id>|none");
   // Without ids (an older caller), no id line.
   expect(orchestratorPrompt({ fresh: false, board: "(empty)", messages: ["add a cache"] })).not.toContain("Message id");
+});
+
+test("TSRC5: a task-entry message is the user's own, a wake's source, and its words drop the [new task] line", () => {
+  const ask = newTaskMessage("the deploy is slow, look at it");
+  expect(wakeSource({ runId: "r", messages: [report, ask], ids: [1, 2] })).toEqual({ messageIds: [2], wakeRunId: "r" });
+  expect(ownWords(ask)).toBe("the deploy is slow, look at it");
+  // The rule rides every wake of an agent that may spawn: one task, the agent picks repo, kind and owner, or asks.
+  const p = orchestratorPrompt({ fresh: false, board: "(empty)", messages: [ask], ids: [2] });
+  expect(p).toContain("opens with `[new task]`");
+  expect(p).toContain("make exactly ONE task for it");
+  expect(p).toContain("Message ids of the user's messages above (for --source): #2.");
 });

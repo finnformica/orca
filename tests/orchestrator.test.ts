@@ -144,6 +144,9 @@ test("O1: spawn creates a briefed workstream, and the worker finishing wakes the
   expect(wake!.prompt).toContain("## Models\n`spawn` requires --model.");
   expect(wake!.prompt).toContain("claude-fable-5-1: ONLY work that has already defeated Opus");
   expect(wake!.prompt).toContain("A message opening with `[new draft]` is the user's New-draft box");
+  // A message from the task entry (the Ask box, New task) is always one new task; the agent picks repo, kind, owner or asks.
+  expect(wake!.prompt).toContain("A message that opens with `[new task]` comes from the user's task entry (the Ask box, New task). It is ALWAYS a new task:");
+  expect(wake!.prompt).toContain("When the repo or the work is not clear, ask the user one short question");
 });
 
 test("O1b: with mergePolicy.autoPr, a worker's clean finish opens its PR and the report names it", async () => {

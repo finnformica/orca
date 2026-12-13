@@ -35,7 +35,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "palette", label: "Command palette", mod: true, key: "K" },
   { id: "new", label: "New agent", key: "C" },
   { id: "orchestrator", label: "Ask Orca", key: "O" },
-  { id: "quickAsk", label: "Quick ask (one message, no history)", key: "A" },
+  { id: "quickAsk", label: "Ask Orca: a new task", key: "A" },
   { id: "find", label: "Find agents", key: "F" },
   { id: "notifications", label: "Notifications", key: "N" },
   { id: "sidebar", label: "Collapse / expand the sidebar", mod: true, key: "B" },

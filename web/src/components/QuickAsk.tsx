@@ -1,5 +1,8 @@
-// The quick-ask launcher: a small pill fixed at the bottom centre of every page (desktop; below md
-// the phone's bottom bar has the orchestrator instead). Click it, or press A, and the pill MORPHS
+// The quick-ask launcher, and Orca's ONE task entry (docs/design/task-first.md): a small pill fixed at
+// the bottom centre of every page (desktop; below md the pill is hidden, and the Tasks page's New task
+// opens the box above the phone's bottom bar). New task on the Tasks page opens this same box. Every
+// send is a new task ask: the text goes out under NEW_TASK_MARKER (`newTaskMessage`), and the
+// orchestrator makes the task and picks the repo, kind and owner, or asks. There are no other fields. Click it, or press A, and the pill MORPHS
 // into a compact box — one surface whose width, height and radius animate (instant under
 // prefers-reduced-motion) — for messages to the orchestrator with no history. The input IS the shared
 // ChatComposer (`variant="quick"`), so @ mentions, attachments, paste, Enter to send / Shift, ⌘ or
@@ -22,7 +25,7 @@ import { Bot, Check } from "lucide-react";
 import { orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { sendToAgents, sendToOrchestrator } from "@/lib/orchestratorOutbox";
 import { useAgentList, useAgentMentions, useOrchestrator, useOrchestratorState } from "@/components/Terminal";
-import { sentToLabel } from "@/workstream";
+import { newTaskMessage, sentToLabel } from "@/workstream";
 import { ChatComposer } from "@/components/ChatComposer";
 import { ChatControls } from "@/components/ChatControls";
 import { Button } from "@/components/ui/button";
@@ -32,7 +35,7 @@ import { isMobile } from "@/lib/viewport";
 
 /** How long the "Sent" confirmation shows after a send (ms). The box itself stays open. */
 export const SENT_FLASH_MS = 2500;
-export const QUICK_ASK_PLACEHOLDER = "Ask Orca...";
+export const QUICK_ASK_PLACEHOLDER = "Ask Orca for a new task...";
 /** The pill ↔ box morph (ms) — the surface's `duration-200`. */
 export const MORPH_MS = 200;
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -100,7 +103,8 @@ export function QuickAsk() {
     setFlash((n) => n + 1);
     setSentTo(recipients);
     if (!isMobile()) input()?.focus();
-    try { await (recipients.length ? sendToAgents(recipients, message, files) : sendToOrchestrator(message, files)); }
+    const text = newTaskMessage(message);
+    try { await (recipients.length ? sendToAgents(recipients, text, files) : sendToOrchestrator(text, files)); }
     catch (e) { setFlash(0); throw e; }
   };
   return (
@@ -109,8 +113,10 @@ export function QuickAsk() {
     // layout places it. An open or a close of the dock, the nav turning into its rail and a resize drag
     // or key all move the card edge, and the strip moves with it in the SAME frames — no transition of
     // its own to start late or snap ahead (PR 328's fixed strip did both).
+    // A phone has no pill: the box shows only while open (New task), fixed above the bottom bar.
     <div data-slot="quick-ask"
-      className="pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center max-md:hidden">
+      className={cn("pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center",
+        mounted ? "max-md:fixed max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))]" : "max-md:hidden")}>
       {/* ONE surface for both states, so the pill grows into the box rather than being swapped for it.
           `interpolate-size` lets the height animate to `auto` (Chromium; elsewhere it snaps). One
           solid card fill in every state — no hover fill, open or closed. */}
@@ -125,7 +131,7 @@ export function QuickAsk() {
         {mounted ? (
           // While leaving it is the same tree, faded, inert and out of the accessibility tree — no
           // longer "the box" to anything that looks for it.
-          <div ref={content} role={leaving ? undefined : "dialog"} aria-label={leaving ? undefined : "Quick ask"} aria-hidden={leaving || undefined}
+          <div ref={content} role={leaving ? undefined : "dialog"} aria-label={leaving ? undefined : "New task"} aria-hidden={leaving || undefined}
             data-slot={leaving ? "quick-ask-leaving" : "quick-ask-box"}
             {...(leaving ? { inert: "" } : {}) as React.HTMLAttributes<HTMLDivElement>}
             style={leaving && leaveWidth ? { width: leaveWidth } : undefined}

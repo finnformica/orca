@@ -9,17 +9,17 @@ import { getDefaultStore } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, GitPullRequest, ListTodo, MessageSquare, Plus, Quote, X } from "lucide-react";
 import { api } from "../api";
-import { useRepos, useWorkstreams, type Row } from "../store";
+import { useWorkstreams, type Row } from "../store";
 import { TerminalDialog } from "@/components/Terminal";
 import { ago } from "../workstream";
-import { TASK_KINDS, statusLabel, type TaskAgentLink, type TaskKind, type TaskPrLink, type TaskView } from "../../../shared/tasks";
+import { statusLabel, type TaskAgentLink, type TaskPrLink, type TaskView } from "../../../shared/tasks";
 import { agentSide, sideLabel } from "../../../shared/rooms";
 import {
   EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentTarget, filterTasks, parseTaskQuery, prStateLabel, shownTone,
   taskFacets, taskPath, taskQueryString, taskRef, type TaskQuery,
 } from "@/lib/taskView";
 import { queryClient, useRefetchOnChange } from "@/lib/queryClient";
-import { orchestratorTabAtom } from "@/lib/atoms";
+import { orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { openOrchestrator } from "@/lib/orchestratorOpen";
 import { notifyLocal } from "@/lib/notificationStore";
 import { navigate, useSearch } from "@/lib/route";
@@ -39,7 +39,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
 const LIVE_MS = 10_000;
-const NO_REPO = "__none";
 
 const failed = (label: string, e: unknown) => {
   const error = e instanceof Error ? e.message : String(e);
@@ -88,7 +87,6 @@ export function TasksPage() {
   const q = parseTaskQuery(search);
   const go = (next: Partial<TaskQuery>) => navigate(`/${taskQueryString({ ...q, ...next })}`, true);
   const query = useTasks();
-  const [creating, setCreating] = useState(false);
   const doneId = useId();
   const all = query.data;
   const shown = all ? filterTasks(all, q) : [];
@@ -101,7 +99,9 @@ export function TasksPage() {
           <h1 className="text-heading text-2xl font-semibold tracking-tight">Tasks</h1>
           <p className="text-muted-foreground mt-1 text-sm">The work you asked for, with the agents on it and the PRs that deliver it.</p>
         </div>
-        <Button size="sm" data-slot="task-new" onClick={() => setCreating(true)}><Plus className="size-4" /> New task</Button>
+        {/* The ONE task entry: the Ask box, a plain composer with attachments. The orchestrator makes the
+            task from the message and picks its repo, kind and owner, or asks. */}
+        <Button size="sm" data-slot="task-new" onClick={() => getDefaultStore().set(quickAskOpenAtom, true)}><Plus className="size-4" /> New task</Button>
       </div>
       <div className="flex flex-wrap items-center gap-2" data-slot="task-filters">
         <Filter label="Status" options={facets.status.map(([v, n]) => ({ value: v, label: v, count: n }))} on={q.status} set={(status) => go({ status: status as TaskQuery["status"] })} />
@@ -123,7 +123,6 @@ export function TasksPage() {
             ? <Empty icon={<ListTodo />}>{all.length === 0 ? "No tasks yet. Make one, or ask the orchestrator for work." : filtered ? "No task matches this view." : "No open task. Turn on Show done to see finished ones."}</Empty>
             : shown.map((t) => <TaskRow key={t.id} t={t} />)}
       </VCard>
-      {creating && <NewTask onClose={() => setCreating(false)} />}
     </div>
   );
 }
@@ -268,58 +267,6 @@ function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {
       <span>{prStateLabel(p.state)}</span>
       {ci && <CiChip repo={p.repo} prNumber={p.number} ciStatus={ci} />}
     </span>
-  );
-}
-
-// ── New task ───────────────────────────────────────────────────────────────────────────────────
-
-function NewTask({ onClose }: { onClose: () => void }) {
-  const repos = useRepos();
-  const [title, setTitle] = useState("");
-  const [text, setText] = useState("");
-  const [kind, setKind] = useState<TaskKind>("code");
-  const [repo, setRepo] = useState(NO_REPO);
-  const [busy, setBusy] = useState(false);
-  const save = async () => {
-    setBusy(true);
-    try {
-      const { task } = await api.createTask({ title: title.trim(), text: text.trim(), kind, ...(repo !== NO_REPO ? { repo } : {}) });
-      applied(task);
-      onClose();
-      navigate(taskPath(task.id));
-    } catch (e) { failed("New task", e); } finally { setBusy(false); }
-  };
-  return (
-    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent data-slot="task-new-dialog">
-        <DialogHeader><DialogTitle>New task</DialogTitle><DialogDescription>A task is pending until an agent starts on it.</DialogDescription></DialogHeader>
-        <div className="space-y-3">
-          <Field label="Title"><Input data-slot="task-new-title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} placeholder="Two to eight words" autoFocus /></Field>
-          <Field label="Text"><Textarea data-slot="task-new-text" value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder="The request in full" /></Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Kind">
-              <Select value={kind} onValueChange={(v) => setKind(v as TaskKind)}>
-                <SelectTrigger data-slot="task-new-kind" aria-label="Kind"><SelectValue /></SelectTrigger>
-                <SelectContent>{TASK_KINDS.map((k) => <SelectItem key={k} value={k}>{k}</SelectItem>)}</SelectContent>
-              </Select>
-            </Field>
-            <Field label="Repo">
-              <Select value={repo} onValueChange={setRepo}>
-                <SelectTrigger data-slot="task-new-repo" aria-label="Repo"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_REPO}>No repo</SelectItem>
-                  {repos.map((r) => <SelectItem key={r.name} value={r.name}>{r.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </Field>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button data-slot="task-create" disabled={busy || !title.trim()} onClick={() => void save()}>Make task</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 
