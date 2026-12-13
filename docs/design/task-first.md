@@ -1,6 +1,7 @@
 # Task-first Orca
 
-Date: 2026-12-13. Status: phase 1 (data layer and verbs) is in the PR that adds this file.
+Date: 2026-12-13. Status: phase 1 (data layer and verbs) is merged. Tasks from user messages
+(§13, part of phase 4) is in its own PR.
 
 Finn's words: "Orca should be task first and the agents are secondary, although I should still be
 able to navigate to an agent chat that we currently have. A PR can belong to multiple agents and
@@ -211,14 +212,14 @@ Verbs:
 
 | Verb | Does |
 |---|---|
-| `orca task add --title "…" [--text "…"] [--kind k] [--repo r] [--owner a]` | Make a pending task. |
+| `orca task add --title "…" [--text "…"] [--kind k] [--repo r] [--owner a] [--source <id>\|none]` | Make a pending task. In a user wake, it links to the user's message (§13). |
 | `orca task list [--all] [--status s] [--kind k] [--repo r] [--owner a]` | List tasks. |
 | `orca task show <id>` | One task: text, note, report, agents (with chat), PRs. |
 | `orca task status <id> pending\|in_progress [--note "…"]` | Set the status and note. |
 | `orca task done <id> [--report "…"] [--no-pr]` | Mark it done, with a delivery record. |
 | `orca task link <id> [--agent a]… [--pr r#n]… [--remove]` | Link agents and PRs. With both, the agents link to the PRs too. |
 | `orca task assign <id> --to <agent>` | Set the owner agent. |
-| `orca spawn … [--task <id>]…` | Link the new worker to the tasks. No `--task`: Orca makes a task. |
+| `orca spawn … [--task <id>]… [--source <id>\|none]` | Link the new worker to the tasks. No `--task`: Orca makes a task. In a user wake, the new task links to the user's message and the brief gets the user's words (§13). |
 | `orca send … [--task <id>]…` | Link the workstream to the tasks. |
 
 An agent is a named agent (`chief`) or a workstream (`<repo>/<branch>`).
@@ -238,6 +239,7 @@ An agent is a named agent (`chief`) or a workstream (`<repo>/<branch>`).
    archive` does not close one.
 4. **Chief dispatch-only.** The Chief of Staff reads tasks, hands them out and ends its turn.
    `REQUESTS.md` moves into tasks. Task-to-task links (`depends-on`, `related`, `supersedes`).
+   Tasks from user messages (§13) is the first part.
 5. **A task summary worker** (chorca's R6): a cheap model keeps the record true and tells the owner
    when it drifts.
 
@@ -246,3 +248,55 @@ An agent is a named agent (`chief`) or a workstream (`<repo>/<branch>`).
 `named-agents-and-memory.md` said "No task board ... A task is a memory". That is no longer true.
 A task lives only in the `task` table. A memory can still hold a lesson or a decision about a task,
 and name it as `t<id>`.
+
+## 13. Tasks from user messages (phase 4, first part)
+
+Finn's words (2026-12-13): "when I talk to the orchestrator it should be able to spawn new tasks from
+what i've said (ideally using my message as a reference / context)".
+
+**The source.** A task can keep a reference to the user message that asked for it: the
+`queued_message` row ids, the wake's run id and the agent whose chat holds it. Rules:
+`shared/taskSource.ts`. Resolver: `server/taskSource.ts`.
+
+- **Automatic.** `orca spawn` (the task it makes) and `orca task add` in a wake take the wake's own
+  user messages as the source. Only the user's own chat counts. A worker report, an Orca event, a
+  scheduled wake, another agent's `[from <agent>]` message and an outside sender's message do not.
+  A wake with none of the user's messages gives no source. Outside a wake there is no source.
+- **`--source <id>[,<id>]`** names other messages (`12`, `#12` or `m12`). Orca checks that each row
+  exists and is the user's own words. The wake's run id is kept only when the messages are this
+  wake's.
+- **`--source none`** or **`--no-source`** turns it off.
+- `spawn --task <id>` links existing tasks and does not change their source.
+- An errand spawn (`orca spawn` with no `--repo`, phase 3) follows the same rules. `orca task assign
+  <id> --new` gives the errand the user's words of the task's source.
+
+**Storage: no schema change.** The reference is one hidden marker line at the end of `task.text`:
+`<!-- orca:source {"m":[12],"run":"<run id>","agent":"chief"} -->`. The store strips it on read
+(`splitSource`) and writes it back on every update (`withSource`), so `text` in the API and the
+verbs never shows it. No text is copied: like a turn's origin (`turn.origin`), readers join the
+rows (`db.originRows`) in one query for a whole list. A gone row reads as missing. A later named
+step can move the marker into a column without a change to the API.
+
+**The API and `orca task show`.** A task has `source`:
+
+```
+{ messageIds: [12], wakeRunId: "<run id>", agent: "chief",
+  messages: [{ id: 12, at: <ms>, text: "<the user's words>" }],
+  link: "/orchestrator?agent=chief&turn=<run id>&message=12" }
+```
+
+`messages` drops the attachment list and a `[new draft]` header. `link` points at the message in
+the orchestrator chat. The Tasks page shows "From your message" with that link in a follow-up (after
+the Tasks page PR merges); the chat reads `turn` and `message` then. `orca task show` prints the
+link and the words as a quote block.
+
+**The worker brief.** A spawn with a source appends `## The user's words` after the orchestrator's
+brief: the user's messages, word for word, as a quote. The brief still decides the scope (one
+message can ask for several tasks). Only the user's own chat is quoted, so no outside text reaches a
+worker this way. This is new: before, the origin of a worker's turn never reached the worker.
+
+**The prompt.** Every wake of an agent that may spawn gets a `## Tasks` rule (`TASKS_FROM_USER`): make
+one task for each new ask in `## From the user`, by `orca spawn` or `orca task add`; name the right
+message with `--source <id>` when the wake holds several; a change to work that has a task is
+`orca send --task <id>`. The ids of the user's messages follow `## From the user`. The Chief of
+Staff's role text is a database row (Settings > Agents), so the rule rides each wake instead.

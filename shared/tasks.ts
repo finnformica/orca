@@ -1,6 +1,7 @@
 // Tasks, the unit of work (docs/design/task-first.md). Pure: the parsers of the `orca task` verbs and
 // the API, the shown state a task gets from its PRs, the done rule and the text the verbs print. The
 // store is server/tasks.ts; the tables are server/db.ts step 20261213-task.
+import { sourceText, type TaskSource } from "./taskSource";
 
 export const TASK_KINDS = ["code", "research", "review", "deploy", "ops"] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
@@ -25,6 +26,8 @@ export type TaskPrLink = { repo: string; number: number; state?: string; title?:
 export type Task = {
   id: number; title: string; text: string; kind: TaskKind; repo?: string; status: TaskStatus; owner?: string; origin: TaskOrigin;
   note?: string; report?: string; createdAt: number; updatedAt: number; doneAt?: number;
+  /** The user's message that asked for the task (shared/taskSource.ts), when it came from one. */
+  source?: TaskSource;
 };
 export type TaskView = Task & { agents: TaskAgentLink[]; prs: TaskPrLink[]; shown: TaskShownState };
 
@@ -136,6 +139,7 @@ export function taskText(t: TaskView): string {
     `state: ${t.shown}${t.shown !== statusLabel(t.status) ? ` (stored: ${statusLabel(t.status)})` : ""} · kind: ${t.kind} · repo: ${t.repo ?? "none"} · owner: ${t.owner ?? "user"} · origin: ${t.origin}`,
     `created ${when(t.createdAt)} · updated ${when(t.updatedAt)}${t.doneAt ? ` · done ${when(t.doneAt)}` : ""}`,
     ...(t.text.trim() ? ["", t.text.trim()] : []),
+    ...sourceText(t.source),
     ...(t.note?.trim() ? ["", `note: ${t.note.trim()}`] : []),
     ...(t.report?.trim() ? ["", "report:", t.report.trim()] : []),
     "",

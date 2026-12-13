@@ -200,3 +200,25 @@ test("E6: the errand's report reaches the chief like a worker's, with no PR and 
   expect(wake!.instruction).not.toContain("not pushed");
   await idle();
 });
+
+test("E7: an errand spawned in a user wake links its new task to the message and its brief carries the user's words", async () => {
+  const ask = "why is the deploy so slow? look into it";
+  const id = (await db.queueMessage({ repo: ORCHESTRATOR_REPO, branch: ORCHESTRATOR_BRANCH, worktreePath: "", instruction: ask, attachments: [] })).id;
+  await db.patchEnrichment(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH, { handling: { runId: "wake-e7", instance: db.instanceName(), messages: [ask], ids: [id] } });
+  const out = await orchestrator.tool(cfg(), "spawn", { ...brief, kind: "research" });
+  expect(out).toContain(`(new task from the user's message #${id})`);
+  const made = (await tasks.list({ kind: "research" }))[0]!;
+  expect(made.text).toBe("Find why the deploy is slow");
+  expect(made.source).toMatchObject({ messageIds: [id], wakeRunId: "wake-e7" });
+  await idle();
+  const [turn] = await turnsOf(made.id);
+  expect(turn!.instruction).toContain(`## The user's words`);
+  expect(turn!.instruction).toContain(`> ${ask}`);
+
+  // task assign --new on a task with a source hands the errand the same words.
+  const t = await tasks.create({ title: "Check prod", text: "Check the deploy", kind: "deploy", source: { messageIds: [id] } });
+  await orchestrator.tool(cfg(), "task", { _: ["assign", `t${t.id}`], new: "" });
+  await idle();
+  const [assigned] = await turnsOf(t.id);
+  expect(assigned!.instruction).toContain(`> ${ask}`);
+});

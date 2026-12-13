@@ -4,6 +4,7 @@
 // (prSync owns it); nothing here calls GitHub.
 import * as db from "./db";
 import * as agents from "./agents";
+import { joinSources } from "./taskSource";
 import { agentBranch } from "../shared/agents";
 import { ORCHESTRATOR_REPO } from "../web/src/workstream";
 import { ERRAND_REPO } from "../shared/errands";
@@ -11,6 +12,7 @@ import {
   branchPrCounts, doneRefusal, parseAgentRef, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, taskProblems, taskRef, taskShownState,
   type Task, type TaskAgentLink, type TaskKind, type TaskOrigin, type TaskPrLink, type TaskStatus, type TaskView,
 } from "../shared/tasks";
+import { splitSource, withSource, type TaskSource } from "../shared/taskSource";
 
 const user = () => db.currentUser();
 
@@ -23,8 +25,9 @@ type Row = {
   id: string | number; title: string; text: string; kind: TaskKind; repo: string | null; status: TaskStatus; owner_agent: string | null;
   origin: TaskOrigin; note: string | null; report: string | null; created_at: string | number; updated_at: string | number; done_at: string | number | null;
 };
+// The stored text holds the source marker (shared/taskSource.ts); the task's text never shows it.
 const toTask = (r: Row): Task => ({
-  id: Number(r.id), title: r.title, text: r.text, kind: r.kind, status: r.status, origin: r.origin,
+  id: Number(r.id), title: r.title, ...splitSource(r.text), kind: r.kind, status: r.status, origin: r.origin,
   ...(r.repo ? { repo: r.repo } : {}), ...(r.owner_agent ? { owner: r.owner_agent } : {}),
   ...(r.note ? { note: r.note } : {}), ...(r.report ? { report: r.report } : {}),
   createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), ...(r.done_at !== null ? { doneAt: Number(r.done_at) } : {}),
@@ -52,6 +55,7 @@ async function views(tasks: Task[]): Promise<TaskView[]> {
       WHERE ta.task_id IN ${sql(ids)} AND w.repo <> ${ORCHESTRATOR_REPO} AND w.repo <> ${ERRAND_REPO} AND w.archived_at IS NULL
       ORDER BY p.number` as Record<string, unknown>[],
   }));
+  await joinSources(tasks.flatMap((t) => (t.source ? [t.source] : [])));
   const opt = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
   return tasks.map((t) => {
     const agentsOf: TaskAgentLink[] = agentRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
@@ -99,7 +103,7 @@ export async function list(f: ListFilter = {}): Promise<TaskView[]> {
   return views(rows.map(toTask));
 }
 
-export type NewTask = { title: string; text?: string; kind?: unknown; repo?: string; owner?: string; status?: unknown; origin?: TaskOrigin };
+export type NewTask = { title: string; text?: string; kind?: unknown; repo?: string; owner?: string; status?: unknown; origin?: TaskOrigin; source?: TaskSource };
 
 /** Make a task. Pending unless a status is given. */
 export async function create(input: NewTask, now = Date.now()): Promise<TaskView> {
@@ -111,7 +115,7 @@ export async function create(input: NewTask, now = Date.now()): Promise<TaskView
   const kind = input.kind === undefined ? "code" : parseTaskKind(input.kind)!;
   const [row] = await db.withRetry((sql) => sql`
     INSERT INTO task (user_id, title, text, kind, repo, status, owner_agent, origin, created_at, updated_at)
-    VALUES (${user()}, ${input.title.trim()}, ${input.text?.trim() ?? ""}, ${kind}, ${input.repo || null}, ${status}, ${input.owner || null},
+    VALUES (${user()}, ${input.title.trim()}, ${withSource(input.text?.trim() ?? "", input.source)}, ${kind}, ${input.repo || null}, ${status}, ${input.owner || null},
       ${input.origin ?? "user"}, ${now}, ${now})
     RETURNING *` as Promise<Row[]>);
   return (await views([toTask(row!)]))[0]!;
@@ -136,7 +140,7 @@ export async function update(id: number, patch: TaskPatch, now = Date.now()): Pr
   const doneAt = status === "done" ? (t.doneAt ?? now) : null;
   await db.withRetry((sql) => sql`
     UPDATE task SET
-      title = ${patch.title?.trim() ?? t.title}, text = ${patch.text !== undefined ? patch.text.trim() : t.text}, kind = ${kind},
+      title = ${patch.title?.trim() ?? t.title}, text = ${withSource(patch.text !== undefined ? patch.text.trim() : t.text, t.source)}, kind = ${kind},
       repo = ${patch.repo !== undefined ? patch.repo || null : t.repo ?? null},
       owner_agent = ${patch.owner !== undefined ? patch.owner || null : t.owner ?? null},
       status = ${status}, note = ${patch.note !== undefined ? patch.note.trim() || null : t.note ?? null}, report = ${report || null},
