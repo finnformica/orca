@@ -2035,7 +2035,7 @@ const ORCA_COMMANDS = [
   "  orca machine [--on <instance>] [--json]   the box's CPU work / iowait / load per core, disk MB/s, memory, swap, OOM kills",
   "      (now, 5 min, 1 h) and the heavy queue — the same 15 s samples as the user's machine card. Read it before you",
   "      spawn more work on a busy box; --json adds the last hour's raw series.",
-  "  orca spawn --repo <repo> --title \"<2-5 words>\" --model <id> [--on <instance>] --objective \"…\" --output \"…\" --boundaries \"…\" [--context \"…\"] [--task <id>]… [--attach <id|path>]… [--secret <name>[=VAR]]…",
+  "  orca spawn --repo <repo> --title \"<2-5 words>\" --model <id> [--on <instance>] --objective \"…\" --output \"…\" --boundaries \"…\" [--context \"…\"] [--task <id>]… [--source <message id>|none] [--attach <id|path>]… [--secret <name>[=VAR]]…",
   "      --on places the worktree on another instance (the board shows each workstream's `on:`; a `[new draft]`",
   "      that says `on: <instance>` wants that one). Without it, the repo's default instance.",
   "  orca send --repo <repo> --branch <branch> [--model <id>] [--replace] [--task <id>]… [--attach <id|path>]… [--secret <name>[=VAR]]… \"<message>\"     continue an existing workstream (--model moves it to another model)",
@@ -2057,13 +2057,17 @@ const ORCA_COMMANDS = [
   "      --replace says the same explicitly; with nothing of yours queued, it sends a normal message and says so.",
   "      --task <id> (repeatable, on spawn and send) links the worker to a task (orca task list). A spawn with no",
   "                                  --task makes a new task for the worker and prints its id (t<id>)",
+  "      --source <message id>|none (on spawn and task add): the user message the task comes from. Without it, a",
+  "                                  task made in a wake the user's message started links to that message, and a",
+  "                                  spawn's brief carries the user's own words. Name the id when the wake holds",
+  "                                  several messages (their ids follow the user's messages); none: no source",
   "  orca spawn --task <id> | --kind research|review|deploy|ops  --title … --model <id> --objective … --output … --boundaries …",
   "      With NO --repo (or with --errand): an errand for ONE task with no repo, branch or PR (research, a deploy check,",
   "                                  a review, ops). It gets its own directory, conversation and queue, and reports to",
   "                                  you like a worker. --kind with no --task makes the task. A code task needs --repo.",
   "  orca send --task <id> [--model <id>] [--replace] \"<message>\"   with no --repo: continue that task's errand (same conversation)",
   "  orca queue --task <id>          the errand's undispatched messages",
-  "  orca task add --title \"<2-8 words>\" [--text \"…\"] [--kind code|research|review|deploy|ops] [--repo <repo>] [--owner <agent>]",
+  "  orca task add --title \"<2-8 words>\" [--text \"…\"] [--kind code|research|review|deploy|ops] [--repo <repo>] [--owner <agent>] [--source <message id>|none]",
   "                                  a task: the unit of work. A task can have many agents and many PRs",
   "  orca task list [--all] [--status s] [--kind k] [--repo r] [--owner a]   open tasks: state, agents, PRs",
   "  orca task show <id>             one task: text, note, report, agents (with their chat ids) and PRs",
@@ -2254,6 +2258,15 @@ const ORCA_COMMANDS = [
 
 /** The command list for an agent with limited verbs: each `  orca <verb>` entry (with the lines
  *  under it) whose verb is in `verbs`. One list, so the two cannot drift apart. */
+/** How the orchestrator turns the user's asks into tasks (task-first phase 4, docs/design/task-first.md §13). */
+export const TASKS_FROM_USER = [
+  "Each new ask in the user's messages is a task. Make one task for each ask: `orca spawn` makes it for its worker,",
+  "`orca task add` makes one with no worker yet (research, a later step). Orca links each task to the user message",
+  "that started this wake, and a spawn gives the worker the user's own words. When the wake holds several messages,",
+  "name the right one with `--source <id>`. A change to work that already has a task is `orca send --task <id>`, not",
+  "a new task. Use `--source none` for a task that does not come from the user's words.",
+].join("\n");
+
 export function commandsFor(verbs: readonly string[]): string {
   const out: string[] = [];
   let keep = false;
@@ -2281,8 +2294,10 @@ export type PromptAgent = { name: string; displayName: string };
 
 /** `role` and `verbs` are the agent's row (server/agents.ts): the role text goes in when a session
  *  starts, the verbs choose the `## Commands` list. Absent `verbs` = every verb. */
-export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs?: "all" | readonly string[]; notes?: string; notesMoved?: boolean; memory?: string; board: string; messages: string[]; shell?: boolean; cutOff?: string; cutOffProgress?: string; agent?: PromptAgent }): string {
+export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs?: "all" | readonly string[]; notes?: string; notesMoved?: boolean; memory?: string; board: string; messages: string[]; ids?: number[]; shell?: boolean; cutOff?: string; cutOffProgress?: string; agent?: PromptAgent }): string {
   const human = input.messages.filter(isUserMessage), reports = input.messages.filter(isWorkerEvent);
+  // The ids of the user's messages (`ids[i]` is `messages[i]`'s row), for `--source <id>`.
+  const humanIds = input.ids ? input.messages.flatMap((m, i) => (isUserMessage(m) && !integrationMessage(m) && input.ids![i] !== undefined ? [input.ids![i]!] : [])) : [];
   const events = input.messages.filter((m) => !isWorkerEvent(m) && isOrcaEvent(m));
   const fromAgents = input.messages.filter(isAgentMessage);
   const named = input.agent;
@@ -2309,6 +2324,8 @@ export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs
       "Move a workstream along the ladder with send --model when a run fails, stalls, or turns out smaller than it looked; say which model you chose and why.",
       `Orca counts a worker's failures on one model: after ${LADDER_FAILURES} in a row its report carries a \`Model ladder:\` line — the next model up to retry on, or that Orca has already moved it there.`,
       `A message opening with \`${NEW_DRAFT_MARKER}\` is the user's New-draft box: spawn exactly ONE workstream for it, in the repo it names, with a brief you write from it and a model you choose. Reply with one line: branch and model.`,
+      "", "## Tasks",
+      TASKS_FROM_USER,
     ] : []),
     // Every wake as well: a resumed session sees the role once, and the user wants STE ALWAYS.
     "", WRITING_STYLE,
@@ -2326,7 +2343,8 @@ export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs
     // sections — the user first — so automated text is never read as an instruction from them,
     // nor theirs as automated.
     // Each message stays its own: several sent while you worked are separate messages, in order.
-    ...(human.length ? ["", "## From the user", ...(human.length > 1 ? [`${human.length} separate messages, oldest first.`, ""] : []), joinMessages(human)] : []),
+    ...(human.length ? ["", "## From the user", ...(human.length > 1 ? [`${human.length} separate messages, oldest first.`, ""] : []), joinMessages(human),
+      ...(humanIds.length ? ["", `Message id${humanIds.length > 1 ? "s" : ""} of the user's messages above (for --source): ${humanIds.map((id) => `#${id}`).join(", ")}.`] : [])] : []),
     ...(fromAgents.length ? ["", "## From other agents", "Messages from the other named agents (`orca ask`), not the user. Each opens with [from <agent>].", "", joinMessages(fromAgents)] : []),
     ...(reports.length ? ["", "## Worker reports", "Automated, from Orca as your workers finish — not the user.", "", joinMessages(reports)] : []),
     ...(events.length ? ["", "## Orca events", "Automated, from Orca as PRs, previews and merges change — not the user.", "", joinMessages(events)] : []),
