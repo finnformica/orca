@@ -2060,7 +2060,7 @@ const ORCA_COMMANDS = [
   "      --source <message id>|none (on spawn and task add): the user message the task comes from. Without it, a",
   "                                  task made in a wake the user's message started links to that message, and a",
   "                                  spawn's brief carries the user's own words. Name the id when the wake holds",
-  "                                  several messages (the ids are under ## From the user); none: no source",
+  "                                  several messages (their ids follow ## From the user); none: no source",
   "  orca task add --title \"<2-8 words>\" [--text \"…\"] [--kind code|research|review|deploy|ops] [--repo <repo>] [--owner <agent>] [--source <message id>|none]",
   "                                  a task: the unit of work. A task can have many agents and many PRs",
   "  orca task list [--all] [--status s] [--kind k] [--repo r] [--owner a]   open tasks: state, agents, PRs",
@@ -2335,9 +2335,8 @@ export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs
     // sections — the user first — so automated text is never read as an instruction from them,
     // nor theirs as automated.
     // Each message stays its own: several sent while you worked are separate messages, in order.
-    ...(human.length ? ["", "## From the user", ...(human.length > 1 ? [`${human.length} separate messages, oldest first.`] : []),
-      ...(humanIds.length ? [`Message id${humanIds.length > 1 ? "s" : ""} (for --source): ${humanIds.map((id) => `#${id}`).join(", ")}.`] : []),
-      ...(human.length > 1 || humanIds.length ? [""] : []), joinMessages(human)] : []),
+    ...(human.length ? ["", "## From the user", ...(human.length > 1 ? [`${human.length} separate messages, oldest first.`, ""] : []), joinMessages(human),
+      ...(humanIds.length ? ["", `Message id${humanIds.length > 1 ? "s" : ""} of the user's messages above (for --source): ${humanIds.map((id) => `#${id}`).join(", ")}.`] : [])] : []),
     ...(fromAgents.length ? ["", "## From other agents", "Messages from the other named agents (`orca ask`), not the user. Each opens with [from <agent>].", "", joinMessages(fromAgents)] : []),
     ...(reports.length ? ["", "## Worker reports", "Automated, from Orca as your workers finish — not the user.", "", joinMessages(reports)] : []),
     ...(events.length ? ["", "## Orca events", "Automated, from Orca as PRs, previews and merges change — not the user.", "", joinMessages(events)] : []),
