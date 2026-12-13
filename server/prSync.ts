@@ -16,6 +16,7 @@ import * as gh from "./gh";
 import * as git from "./git";
 import * as notify from "./notify";
 import * as primary from "./primary";
+import * as tasks from "./tasks";
 import { GitHubRateLimitError } from "./github";
 import { loadConfig, type OrcaConfig, type RepoConfig } from "./config";
 import { mergedNotification } from "../shared/notifications";
@@ -201,6 +202,8 @@ async function runSync(repo: RepoConfig, opts: { done?: boolean; gates?: number[
   const titleOf = (r: db.PrStateRow) => { const t = titles[r.branch]?.title; return typeof t === "string" && t.trim() ? t.trim() : r.title; };
   for (const r of next.values()) {
     if (r.syncedAt !== now) continue; // a REST row with old CI: nothing new to say about it
+    // The board's first sight of this PR: link it to any task the branch's workstream is linked to.
+    if (!before.has(r.number)) await tasks.linkPrToTasks(repo.name, r.branch, r.number, "orca:pr-sync", now).catch(db.logUnlessDown("orca: task PR link failed"));
     for (const ev of prEvents(before.get(r.number), r, now)) {
       events.push({ number: r.number, event: ev });
       if (ev === "merged") await notify.emit(mergedNotification(repo.name, { number: r.number, branch: r.branch, title: titleOf(r), by: "github" })).catch(db.logUnlessDown("orca: merged notification failed"));

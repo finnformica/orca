@@ -1,6 +1,7 @@
 // Tasks, the unit of work (docs/design/task-first.md): the pure rules (shared/tasks.ts), the backfill
 // of named step 20261213-task, the store against real Postgres (server/tasks.ts), the `orca task`
-// verb through the orchestrator's tool route, and the /api/tasks routes (server/taskRoutes.ts).
+// verb through the orchestrator's tool route, the /api/tasks routes (server/taskRoutes.ts), and
+// linking an Orca PR to its task (server/tasks.ts linkPrToTasks / sweepPrLinks).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -223,5 +224,48 @@ describe("store, backfill, verbs and routes", () => {
     expect((await call("GET", "/api/tasks?status=done")).body.tasks.length).toBe(0);
     expect((await call("GET", "/api/tasks?kind=art")).status).toBe(400);
     expect((await call("GET", "/api/tasks/agent?repo=r&branch=ship-cache")).body.tasks.map((t: { id: number }) => t.id)).toEqual([1]);
+  });
+
+  test("T4: linkPrToTasks links a new PR to the workstream's task, and the link survives archiving", async () => {
+    const added = await tool(["add"], { title: "Add cache" });
+    expect(added).toContain('Added t1');
+    await db.workstreamId("r", "feat-x");
+    await tasks.linkWorkstream([1], "r", "feat-x", "agent:chief");
+    expect((await tasks.get(1))!.prs).toEqual([]); // no PR yet
+
+    // Orca opens the PR (autoPr), or the board first sees one on the branch (prSync): link it.
+    await db.upsertPrStates([pr(11, "feat-x", "OPEN")]);
+    await tasks.linkPrToTasks("r", "feat-x", 11, "orca:autopr");
+    expect((await tasks.get(1))!.prs.map((p) => [p.number, p.via])).toEqual([[11, "link"]]);
+    expect((await tasks.forAgent("r", "feat-x")).prs.map((p) => [p.number, p.via])).toEqual([[11, "link"]]);
+
+    // The PR merges and the workstream archives: the live branch-join is gone, the explicit link stays.
+    await db.upsertPrStates([pr(11, "feat-x", "MERGED", { mergedAt: Date.now() })]);
+    await db.archive("r", "feat-x");
+    expect((await tasks.get(1))!.shown).toBe("done");
+
+    // Seeing the same PR again (a later sync) adds no duplicate.
+    await tasks.linkPrToTasks("r", "feat-x", 11, "orca:autopr");
+    expect((await tasks.get(1))!.prs.length).toBe(1);
+
+    // A branch nothing is linked to: a no-op, not an error.
+    await tasks.linkPrToTasks("r", "no-such-branch", 99, "orca:autopr");
+  });
+
+  test("T5: sweepPrLinks catches up a task whose workstream's PR was never linked, once", async () => {
+    await tool(["add"], { title: "Fix login" });
+    await db.workstreamId("r", "feat-y");
+    await tasks.linkWorkstream([1], "r", "feat-y", "agent:chief");
+    await db.upsertPrStates([pr(12, "feat-y", "MERGED", { mergedAt: Date.now() })]);
+    await db.archive("r", "feat-y"); // archived before the fix ever ran: the bug this covers
+    expect((await tasks.get(1))!.prs).toEqual([]); // the live branch-join can no longer see it
+
+    expect(await tasks.sweepPrLinks("orca:sweep")).toBe(1);
+    expect((await tasks.get(1))!.prs.map((p) => [p.number, p.via])).toEqual([[12, "link"]]);
+    expect((await tasks.get(1))!.shown).toBe("done");
+    expect((await tasks.forAgent("r", "feat-y")).prs.map((p) => [p.number, p.via])).toEqual([[12, "link"]]);
+
+    // A rerun finds nothing left to link.
+    expect(await tasks.sweepPrLinks("orca:sweep")).toBe(0);
   });
 });
