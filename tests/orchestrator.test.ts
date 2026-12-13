@@ -1332,8 +1332,12 @@ test("every message a wake handles is a queue row; spawn and send reference the 
   expect(first!.structured?.outcome).toBe("Done.");
   const [stored] = (await new Bun.SQL(pg.url)`SELECT structured FROM turn WHERE run_id = ${first!.id}`) as { structured: Record<string, unknown> }[];
   expect(JSON.stringify(stored!.structured)).not.toContain("Please add");
-  // The worker's prompt is the brief alone: the origin is for humans.
-  expect((await launches()).find((a) => a.includes("Only touch src/cache"))).not.toContain("Please add a response cache");
+  // The origin stays references, for humans. The worker's prompt quotes only the user's own words, after the
+  // brief, as the task source (shared/taskSource.ts); never the worker report of the same wake.
+  const workerPrompt = (await launches()).find((a) => a.includes("Only touch src/cache"))!;
+  expect(workerPrompt).toContain("## The user's words");
+  expect(workerPrompt).toContain("> Please add a response cache");
+  expect(workerPrompt).not.toContain('r/other "Other"');
 
   // A send queued behind a live run carries its origin on the row to the turn it becomes. The
   // launcher is process-wide (another test file may leave a no-op one), so this test sets its own.

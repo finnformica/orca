@@ -1292,7 +1292,8 @@ subagents; Orca does not model that). `server/orchestrator.ts` is all of it.
   (`server/origin.ts` → `turn.originMessages`); a gone row reads "message no longer stored". So
   DISPATCHED queue rows are kept: a future prune must skip referenced rows. A queued send carries its
   origin in the row's `reply_to` JSONB. The chat shows it above the brief, collapsed ("Asked by Finn ·
-  25 Oct 15:20"); `orca read` prints a quote block. The worker's prompt never contains it.
+  25 Oct 15:20"); `orca read` prints a quote block. The worker's prompt never contains it; a spawn's brief
+  carries only the user's own chat words, as the task source (`## The user's words`, Tasks).
 - **Memory of past work** is the turn table: `orca chats "<terms>"` is Postgres full-text over every
   instruction and response, archived workstreams included; `orca read` loads one on demand
   (just-in-time retrieval, no embeddings, no index yet).
@@ -1325,6 +1326,10 @@ done task that awaits its PR still shows. It reads open tasks AND `status=done` 
 done tasks never push an open one past the server's limit), every 10 s and whenever the board's rows
 change. `/tasks/<id>`: text, note, report, agents, PRs, status, Mark done (the delivery rule), Reopen,
 link and unlink. New task is a dialog (title, text, kind, repo).
+**Tasks from user messages** (§13): `orca spawn` / `orca task add` in a wake the user's message
+started link the task to that message (`source`: `queued_message` ids + wake run id, a hidden marker
+line in `task.text`, no schema change; `shared/taskSource.ts`, `server/taskSource.ts`), and a spawn's
+brief gets `## The user's words`. `--source <id>|none` overrides. Only the user's own chat counts.
 **Errands** (phase 3, `shared/errands.ts`, `server/errands.ts`): a session for ONE non-code task with
 no repo, branch or PR. A `workstream` row under the reserved repo `@errand`, branch `t<id>` (no
 schema change), cwd `<state dir>/errands/t<id>`. `orca spawn` with no `--repo` and a `--task` (or a

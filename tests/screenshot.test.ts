@@ -6,8 +6,8 @@ import { existsSync, mkdtempSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
-  SHOT_MEMORY_MAX_GB, browserCommand, createShooter, diskStore, findBrowser, parseShotRequest,
-  type BrowserSession, type Launch, type ShotRequest,
+  LONG_PRESS_DEFAULT_MS, SHOT_MEMORY_MAX_GB, browserCommand, createShooter, diskStore, findBrowser,
+  parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
 } from "../server/screenshot";
 import { WORKER_BIN, agentEnv } from "../server/agent";
 import { native } from "./happydom";
@@ -175,6 +175,10 @@ describe("SHOT3 requests and storage", () => {
     expect(() => parseShotRequest({ url: "http://x", steps: [{ drag: "a" }] })).toThrow(/unknown step/);
     expect(() => parseShotRequest({ url: "http://x", steps: [{ type: 3 }] })).toThrow(/type step/);
     expect(parseShotRequest({ url: "http://x", steps: [{ type: "hi" }] }).steps).toEqual([{ type: "hi" }]);
+    expect(() => parseShotRequest({ url: "http://x", steps: [{ longPress: "#a", ms: 0 }] })).toThrow(/long-press ms/);
+    expect(() => parseShotRequest({ url: "http://x", steps: [{ longPress: "#a", ms: 20_000 }] })).toThrow(/long-press ms/);
+    expect(parseShotRequest({ url: "http://x", steps: [{ rightClick: "#menu" }, { longPress: "#a" }, { longPress: "#b", ms: 900 }] }).steps)
+      .toEqual([{ rightClick: "#menu" }, { longPress: "#a" }, { longPress: "#b", ms: 900 }]);
     const r = parseShotRequest({ url: "http://x:1/a", viewport: "390x844", dark: true, steps: [{ click: "#go" }, { hover: "#menu" }], label: "after dark" });
     expect(r).toMatchObject({ viewport: { width: 390, height: 844 }, dark: true, steps: [{ click: "#go" }, { hover: "#menu" }], label: "after-dark" });
   });
@@ -240,6 +244,29 @@ describe("SHOT4 workers", () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test("--right-click and --long-press are carried as steps, --ms attaches to the preceding --long-press", async () => {
+    let got: any;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { got = await r.json(); return native.Response.json({ path: "/tmp/shot-rc.png" }); } });
+    try {
+      const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/notes/1", "--right-click", "[data-block-id=\"1\"]", "--wait", "300", "--long-press", "[data-block-id=\"2\"]", "--ms", "900"], {
+        env: { ...process.env, ORCA_URL: `http://127.0.0.1:${server.port}` }, stdout: "pipe", stderr: "pipe",
+      });
+      expect(await proc.exited).toBe(0);
+      expect(got.steps).toEqual([
+        { rightClick: "[data-block-id=\"1\"]" }, { wait: 300 }, { longPress: "[data-block-id=\"2\"]", ms: 900 },
+      ]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("--ms with no preceding --long-press is a clear error", async () => {
+    const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--ms", "900"], { stdout: "pipe", stderr: "pipe" });
+    const err = await new Response(proc.stderr).text();
+    expect(await proc.exited).toBe(2);
+    expect(err).toContain("--ms needs a preceding --long-press");
   });
 
   test("prints queue position to stderr as the bridge streams it, then the final path", async () => {
@@ -312,6 +339,8 @@ const RADIX_LIKE_FIXTURE = `<!doctype html><html><body>
 <div id="menu" hidden>
   <div id="item">Item</div>
 </div>
+<div id="ctxTarget" style="width:100px;height:40px;">Right-click me</div>
+<div id="touchTarget" style="width:100px;height:40px;">Long-press me</div>
 <script>
   // No click listener on purpose — only pointerdown, like Radix's DropdownMenu.
   document.getElementById('trigger').addEventListener('pointerdown', () => {
@@ -322,6 +351,22 @@ const RADIX_LIKE_FIXTURE = `<!doctype html><html><body>
     if (e.key === 'ArrowDown') document.getElementById('item').dataset.active = '1';
     if (e.key === 'Enter' && document.getElementById('item').dataset.active === '1') document.body.setAttribute('data-done', '1');
   });
+  // Like ruminate's block menu: only a real contextmenu event opens it.
+  document.getElementById('ctxTarget').addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    document.body.setAttribute('data-context', '1');
+  });
+  // Like ruminate's touch hold: a 450ms press-and-hold opens the sheet; a quick tap does not.
+  let holdTimer;
+  const touchTarget = document.getElementById('touchTarget');
+  touchTarget.addEventListener('pointerdown', (e) => {
+    document.body.setAttribute('data-pointer-type', e.pointerType);
+    holdTimer = setTimeout(() => {
+      document.body.setAttribute('data-long-press', '1');
+      console.warn('long-press-fired');
+    }, 450);
+  });
+  touchTarget.addEventListener('pointerup', () => clearTimeout(holdTimer));
 </script>
 </body></html>`;
 
@@ -403,6 +448,59 @@ describe("SHOT5 real clicks open Radix-style pointerdown-only menus", () => {
         url: `http://127.0.0.1:${server.port}/`,
         steps: [{ click: "#trigger" }, { press: "F13NotAKey!" }],
       })).rejects.toThrow(/unknown --press key/);
+    } finally {
+      server.stop(true);
+    }
+  }, 20_000);
+
+  test("--right-click fires a real contextmenu event, which a plain click never would", async () => {
+    if (skip()) return;
+    const server = fixtureServer();
+    try {
+      const s = createShooter({ store: store(), browser: () => binary!, scoped: () => false, timeoutMs: 8_000 });
+      const shot = await s.shoot({
+        url: `http://127.0.0.1:${server.port}/`,
+        viewport: { width: 800, height: 600 },
+        steps: [{ rightClick: "#ctxTarget" }, { waitFor: "[data-context]" }],
+      });
+      expect(shot.bytes).toBeGreaterThan(0);
+    } finally {
+      server.stop(true);
+    }
+  }, 20_000);
+
+  test("--long-press holds the default 600ms, past the fixture's 450ms long-press threshold", async () => {
+    if (skip()) return;
+    expect(LONG_PRESS_DEFAULT_MS).toBe(600);
+    const server = fixtureServer();
+    try {
+      const s = createShooter({ store: store(), browser: () => binary!, scoped: () => false, timeoutMs: 8_000 });
+      const shot = await s.shoot({
+        url: `http://127.0.0.1:${server.port}/`,
+        viewport: { width: 390, height: 844 },
+        console: true,
+        steps: [{ longPress: "#touchTarget" }, { waitFor: "[data-long-press]" }],
+      });
+      expect(shot.bytes).toBeGreaterThan(0);
+      expect(shot.console).toContain("console.warning: long-press-fired");
+    } finally {
+      server.stop(true);
+    }
+  }, 20_000);
+
+  test("--long-press --ms releases before the fixture's long-press threshold, so the sheet never opens", async () => {
+    if (skip()) return;
+    const server = fixtureServer();
+    try {
+      const s = createShooter({ store: store(), browser: () => binary!, scoped: () => false, timeoutMs: 8_000 });
+      const shot = await s.shoot({
+        url: `http://127.0.0.1:${server.port}/`,
+        viewport: { width: 390, height: 844 },
+        console: true,
+        steps: [{ longPress: "#touchTarget", ms: 100 }, { wait: 500 }],
+      });
+      expect(shot.console).toBeDefined();
+      expect(shot.console).not.toContain("console.warning: long-press-fired");
     } finally {
       server.stop(true);
     }

@@ -36,6 +36,8 @@ import * as scheduledWake from "./scheduledWake";
 import * as agents from "./agents";
 import * as tasks from "./tasks";
 import { taskTool } from "./taskTool";
+import { resolveSource, sourceMessages, type WakeInfo } from "./taskSource";
+import { briefSourceSection, type TaskSource } from "../shared/taskSource";
 import { parseTaskId, parseTaskKind, taskIds, taskRef } from "../shared/tasks";
 import * as errands from "./errands";
 import { ERRAND_REPO, errandBranch, errandBriefFromTask, errandRefusal, errandTaskId } from "../shared/errands";
@@ -649,7 +651,7 @@ async function wake(cfg: OrcaConfig, ag: AgentRef, fresh: string[], grant?: Gran
     const memoryText = await memory.forPrompt(ag.name, messages.filter((m) => !isScheduledWake(m)), { fired, notice: b.notesMoveNotice ?? undefined });
     const prompt = orchestratorPrompt({
       fresh: !next.resume, notes: b.notes, notesMoved: Boolean(b.notesMigratedAt), memory: memoryText,
-      board: boardText(await board(cfg)), messages, shell, cutOff: b.cutOff, cutOffProgress: b.cutOffProgress,
+      board: boardText(await board(cfg)), messages, ids: claimed.map((m) => m.id), shell, cutOff: b.cutOff, cutOffProgress: b.cutOffProgress,
       // Its row's role and verbs (server/agents.ts), read for this wake: an edit applies at once.
       ...(ag.def.role ? { role: ag.def.role } : {}), verbs: ag.def.tools.verbs,
       ...(ag.name === CHIEF ? {} : { agent: { name: ag.name, displayName: ag.def.displayName } }),
@@ -885,18 +887,25 @@ async function wakeOrigin(b: Blob, agent: string): Promise<TurnOrigin | undefine
   return turnOrigin({ runId: h.runId, messages: h.messages, ids: h.ids ?? [], agent });
 }
 
-/** `orca spawn`'s tasks: link the new worker to each `--task`, or make one task for it. The worker
- *  runs already, so a failed task write never fails the spawn: the answer says so instead. */
-async function linkSpawnTasks(ids: number[], w: { repo: string; branch: string; title: string; objective: string; agent: string }): Promise<string> {
+/** The wake in flight with its messages and their rows, for a task's source. Undefined outside a wake. */
+function wakeInfo(b: Blob): WakeInfo | undefined {
+  const h = b.handling;
+  return h && h.instance === db.instanceName() ? { runId: h.runId, messages: h.messages, ids: h.ids ?? [] } : undefined;
+}
+
+/** `orca spawn`'s tasks: link the new worker to each `--task`, or make one task for it, linked to the
+ *  user message it came from. The worker runs already, so a failed task write never fails the spawn:
+ *  the answer says so instead. */
+async function linkSpawnTasks(ids: number[], w: { repo: string; branch: string; title: string; objective: string; agent: string; source?: TaskSource }): Promise<string> {
   const by = `agent:${w.agent}`;
   try {
     if (ids.length) {
       await tasks.linkWorkstream(ids, w.repo, w.branch, by);
       return ` Linked to ${ids.map(taskRef).join(", ")}.`;
     }
-    const t = await tasks.create({ title: w.title || w.branch, text: w.objective, kind: "code", repo: w.repo, owner: w.agent, status: "in_progress", origin: "agent" });
+    const t = await tasks.create({ title: w.title || w.branch, text: w.objective, kind: "code", repo: w.repo, owner: w.agent, status: "in_progress", origin: "agent", ...(w.source ? { source: w.source } : {}) });
     await tasks.linkWorkstream([t.id], w.repo, w.branch, by);
-    return ` New task ${taskRef(t.id)}.`;
+    return ` New task ${taskRef(t.id)}${w.source ? ` from the user's message ${w.source.messageIds.map((id) => `#${id}`).join(", ")}` : ""}.`;
   } catch (e) {
     return ` No task link (${db.errorText(e)}).`;
   }
@@ -905,7 +914,7 @@ async function linkSpawnTasks(ids: number[], w: { repo: string; branch: string; 
 /** `orca spawn` with no --repo (or with --errand): an errand session for ONE task (shared/errands.ts).
  *  `--task <id>` names the task; without it a `--kind research|review|deploy|ops` makes one, owned by
  *  the caller. The brief and the model are required, as for a worker. Runs on this instance. */
-async function spawnErrand(cfg: OrcaConfig, agentName: string, args: ToolArgs, origin: TurnOrigin | undefined, restricted: db.Fields): Promise<string> {
+async function spawnErrand(cfg: OrcaConfig, agentName: string, args: ToolArgs, origin: TurnOrigin | undefined, restricted: db.Fields, wake?: WakeInfo): Promise<string> {
   const ids = taskIds(args.task);
   const kind = args.kind === undefined ? undefined : parseTaskKind(args.kind);
   if (!ids.length && !kind) {
@@ -922,15 +931,19 @@ async function spawnErrand(cfg: OrcaConfig, agentName: string, args: ToolArgs, o
     throw new Error(`--model is required (${args.model ? `"${args.model}" is not a model` : "choose from the ladder"}): ${MODEL_LADDER.map((m) => m.id).join(", ")}`);
   }
   const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
-  const prompt = withAttachments(workerBrief(brief), await attachArgs(args));
+  // The user message the wake started from (shared/taskSource.ts): the new task links to it, and the
+  // brief carries the user's own words, as for a repo spawn.
+  const source = await resolveSource(args, wake, agentName);
+  const userWords = source ? briefSourceSection(await sourceMessages(source).catch(() => [])) : "";
+  const prompt = withAttachments(workerBrief(brief) + userWords, await attachArgs(args));
   const secretEnv = secrets.secretSpecs(args.secret);
   const given = secretEnv.length ? ` Its env has ${(await secrets.checkSpecs(secretEnv)).join(", ")}.` : "";
   await tasks.mustExist(ids);
   const made = ids.length ? undefined
-    : await tasks.create({ title: title ?? titleFromPrompt(brief.objective ?? ""), text: brief.objective ?? "", kind, owner: agentName, status: "in_progress", origin: "agent" });
+    : await tasks.create({ title: title ?? titleFromPrompt(brief.objective ?? ""), text: brief.objective ?? "", kind, owner: agentName, status: "in_progress", origin: "agent", ...(source ? { source } : {}) });
   const id = ids[0] ?? made!.id;
   const r = await errands.start(cfg, id, { prompt, model: String(args.model), ...(title ? { title } : {}), fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}`, ...(secretEnv.length ? { secrets: secretEnv } : {}) });
-  return `Spawned errand ${ERRAND_REPO}/${r.branch} "${r.title}" for ${taskRef(id)}${made ? " (new task)" : ""}, in ${r.cwd}: no repo, branch or PR.${given} Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
+  return `Spawned errand ${ERRAND_REPO}/${r.branch} "${r.title}" for ${taskRef(id)}${made ? ` (new task${made.source ? ` from the user's message ${made.source.messageIds.map((m) => `#${m}`).join(", ")}` : ""})` : ""}, in ${r.cwd}: no repo, branch or PR.${given} Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
 }
 
 /** `orca task assign <id> --new [--model m] [--to <agent>]`: an errand for a non-code task, briefed
@@ -947,7 +960,9 @@ async function assignNew(cfg: OrcaConfig, agentName: string, words: string[], ar
   const to = typeof args.to === "string" && args.to.trim() ? args.to.trim() : undefined;
   if (to || !t.owner) await tasks.update(id, { owner: to ?? agentName });
   const brief = errandBriefFromTask(t);
-  const r = await errands.start(cfg, id, { prompt: workerBrief(brief), model, fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}` });
+  // A task made from the user's message (its source) hands the errand the user's own words too.
+  const prompt = workerBrief(brief) + briefSourceSection(t.source?.messages ?? []);
+  const r = await errands.start(cfg, id, { prompt, model, fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}` });
   return `Assigned ${taskRef(id)} "${t.title}" to a new errand ${ERRAND_REPO}/${r.branch} on ${model}, in ${r.cwd}. Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
 }
 
@@ -1139,7 +1154,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
     }
     case "spawn": {
       // No --repo (or --errand): an errand for a task with no repo, branch or PR (shared/errands.ts).
-      if (args.repo === undefined || args.errand !== undefined) return spawnErrand(cfg, ag.name, args, await wakeOrigin(b, ag.name), restricted);
+      if (args.repo === undefined || args.errand !== undefined) return spawnErrand(cfg, ag.name, args, await wakeOrigin(b, ag.name), restricted, wakeInfo(b));
       const repo = repoNamed(cfg, args.repo);
       const brief = { objective: args.objective, output: args.output, boundaries: args.boundaries, context: args.context } as Record<string, string | undefined>;
       const problems = briefProblems(brief);
@@ -1150,7 +1165,11 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       }
       const on = typeof args.on === "string" && args.on ? args.on : (repo.runsOn ?? db.instanceName());
       const title = typeof args.title === "string" ? args.title : undefined;
-      const prompt = withAttachments(workerBrief(brief), await attachArgs(args));
+      // The user message this wake started from (or `--source <id>` / `none`): the new task links to it,
+      // and the brief carries the user's own words after the orchestrator's rewrite.
+      const source = await resolveSource(args, wakeInfo(b), ag.name);
+      const userWords = source ? briefSourceSection(await sourceMessages(source).catch(() => [])) : "";
+      const prompt = withAttachments(workerBrief(brief) + userWords, await attachArgs(args));
       // `--secret <name>[=VAR]` (repeatable): the value in this run's env only, checked before the launch.
       const secretEnv = secrets.secretSpecs(args.secret);
       const given = secretEnv.length ? ` Its env has ${(await secrets.checkSpecs(secretEnv)).join(", ")}.` : "";
@@ -1165,7 +1184,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       } else {
         ws = await verbs.createWorkstream(cfg, repo, { prompt, title, model: String(args.model), fields: { orchestrated: true, ...restricted }, origin: await wakeOrigin(b, ag.name), ...(secretEnv.length ? { secrets: secretEnv } : {}) });
       }
-      const linked = await linkSpawnTasks(taskList, { repo: repo.name, branch: ws.branch, title: ws.title, objective: brief.objective ?? "", agent: ag.name });
+      const linked = await linkSpawnTasks(taskList, { repo: repo.name, branch: ws.branch, title: ws.title, objective: brief.objective ?? "", agent: ag.name, ...(source ? { source } : {}) });
       return `Spawned ${repo.name}/${ws.branch} "${ws.title}"${on !== db.instanceName() || cfg.instances ? ` on ${on}` : ""}.${given}${linked} End your turn; you are woken when it finishes.`;
     }
     case "send": {
@@ -1494,7 +1513,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
         if (spawnRefusal) throw new Error(spawnRefusal);
         return assignNew(cfg, ag.name, words, args, await wakeOrigin(b, ag.name), restricted);
       }
-      return taskTool(cfg, ag.name, words, args);
+      return taskTool(cfg, ag.name, words, args, wakeInfo(b));
     }
     case "agent": return agentVerb(cfg, ag, words, args);
     default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, task, ask, agent, handoff, cloudflare, slack, gmail, granola`);
