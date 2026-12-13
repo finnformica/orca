@@ -2,7 +2,9 @@
 // pure (web/src/lib/taskView.ts) and checked first; then the page and a task's own page run against
 // the fake api (tests/apiFake.ts) in a real DOM: the rows with state, owner, agents and PRs (CI from
 // the board), done hidden until Show done, filters in the URL, an agent's chat one click away, Mark
-// done with its delivery rule, Link a PR, and New task.
+// done with its delivery rule, Link a PR, and New task. Then the shared agent parts (views/AgentParts.tsx)
+// both ways: a task's linked worker drawn with the Agents rows' parts, and an Agents row's expand and
+// the agent page's Tasks field listing the tasks its agent works on.
 import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,7 +15,8 @@ import { App } from "@/App";
 import { navigate } from "@/lib/route";
 import { addNewOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { endTypeahead } from "@/lib/orchestratorOpen";
-import { EMPTY_TASK_QUERY, agentLabel, agentRef, agentTarget, filterTasks, parseTaskQuery, taskFacets, taskFinished, taskQueryString } from "@/lib/taskView";
+import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prsBesideAgents, taskFacets, taskFinished, taskQueryString, tasksByAgent } from "@/lib/taskView";
+import { agentReportLine } from "@/workstream";
 import type { TaskView } from "../shared/tasks";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -71,6 +74,45 @@ describe("task view rules (pure)", () => {
   });
 });
 
+describe("tasks and agents, both ways (pure)", () => {
+  const link = (repo: string, branch: string, id = 1) => ({ workstreamId: id, repo, branch, archived: false, linkedAt: NOW, linkedBy: "user" });
+
+  test("tasksByAgent: each session's tasks in page order (work in hand first, finished last), a double link once", () => {
+    const tasks = [
+      task({ id: 1, title: "Shipped", status: "done", shown: "done", agents: [link("r", "feat-a")] }),
+      task({ id: 2, title: "Working", status: "in_progress", shown: "in progress", agents: [link("r", "feat-a"), link("r", "feat-a", 2)] }),
+      task({ id: 3, title: "Other", agents: [link("r", "feat-b"), link("@orca", "orchestrator")] }),
+    ];
+    const by = tasksByAgent(tasks);
+    expect(by.get(agentKey("r", "feat-a"))!.map((t) => t.id)).toEqual([2, 1]);
+    expect(by.get(agentKey("r", "feat-b"))!.map((t) => t.id)).toEqual([3]);
+    expect(by.get(agentKey("@orca", "orchestrator"))!.map((t) => t.id)).toEqual([3]);
+    expect(by.get(agentKey("r", "feat"))).toBeUndefined(); // no prefix match: "r\0feat" is not "r\0feat-a"
+  });
+
+  test("agentRow: a worker's live board row; a named agent or an errand has none", () => {
+    const rows = [{ repo: "r", branch: "feat-a", prNumber: 4 }, { repo: "@orca", branch: "orchestrator" }];
+    expect(agentRow(link("r", "feat-a"), rows)).toBe(rows[0]);
+    expect(agentRow(link("@orca", "orchestrator"), rows)).toBeUndefined();
+    expect(agentRow(link("@errand", "t4"), rows)).toBeUndefined();
+    expect(agentRow(link("r", "gone"), rows)).toBeUndefined();
+  });
+
+  test("prsBesideAgents: a PR a linked worker's row draws is not listed again; others stay", () => {
+    const t = { agents: [link("r", "feat-a")], prs: [{ repo: "r", number: 4 }, { repo: "r", number: 9 }, { repo: "s", number: 4 }] };
+    expect(prsBesideAgents(t, [{ repo: "r", branch: "feat-a", prNumber: 4 }])).toEqual([{ repo: "r", number: 9 }, { repo: "s", number: 4 }]);
+    expect(prsBesideAgents(t, [])).toEqual(t.prs); // no board row: every PR stays a chip
+  });
+
+  test("agentReportLine: an error first, else the outcome's first readable line, else the raw result; nothing before a run ends", () => {
+    expect(agentReportLine({})).toBeUndefined();
+    expect(agentReportLine({ agentOutcome: { outcome: "## Fixed\n**Safari** login works." } })).toEqual({ text: "Fixed", error: false });
+    expect(agentReportLine({ agentResult: "Pushed two commits.\nMore." })).toEqual({ text: "Pushed two commits.", error: false });
+    expect(agentReportLine({ agentStatus: "error", agentError: "exit 1: tsc failed", agentResult: "old" })).toEqual({ text: "exit 1: tsc failed", error: true });
+    expect(agentReportLine({ agentResult: "x".repeat(200) }, 20)!.text).toHaveLength(20);
+  });
+});
+
 // ---- the page ----
 
 let root: Root | undefined;
@@ -114,8 +156,9 @@ const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) =
 const rows = () => all("task-row");
 
 function seed() {
-  apiFake.agentsData = [{ branch: "feat-ci", worktreePath: "/wt/feat-ci", agentStatus: "running" }];
-  apiFake.prsData = [{ number: 8, title: "feat", branch: "feat-ci", url: "https://x/8", state: "OPEN", isDraft: false, ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false }];
+  apiFake.agentsData = [{ branch: "feat-ci", worktreePath: "/wt/feat-ci", agentStatus: "running", agentResult: "Fixed the Safari login.\nTwo commits." }];
+  apiFake.prsData = [{ number: 8, title: "feat", branch: "feat-ci", url: "https://x/8", state: "OPEN", isDraft: false, ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false, previewUrl: "https://preview/8" }];
+  apiFake.enrichmentData.set("r::feat-ci", { mergeWhenGreen: { by: "orchestrator", at: NOW } });
   apiFake.tasksData = [
     task({
       id: 1, title: "Fix the login", text: "The login **breaks** on Safari.", status: "in_progress", shown: "in progress", repo: "r", owner: "chief", note: "Found the cause.",
@@ -131,7 +174,7 @@ function seed() {
 }
 
 describe("the Tasks page", () => {
-  test("is the home page: rows with state, kind, owner, agents and PRs (the board's CI chip); done hidden until Show done", async () => {
+  test("is the home page: rows with state, kind, owner, agents and PRs; done hidden until Show done", async () => {
     seed();
     await open("/");
     expect(one("tasks-page")).toBeDefined();
@@ -142,11 +185,20 @@ describe("the Tasks page", () => {
     expect(one("task-state", first)!.textContent).toBe("in progress");
     expect(one("task-kind", first)!.textContent).toBe("code");
     expect(one("task-owner", first)!.textContent).toContain("owner");
-    expect(all("task-agent", first).map((a) => a.dataset.path ?? a.dataset.agent)).toEqual(["/r/prs/8/chat", "research"]);
-    const pr = one("task-pr", first)!;
-    expect(pr.dataset.state).toBe("open");
-    expect(pr.querySelector("a")!.getAttribute("href")).toBe("https://x/8");
-    expect(one("ci-chip", pr)!.dataset.status).toBe("failing");
+    // A named agent stays a link in the meta line; the worker on the board gets its own line.
+    expect(all("task-agent", first).map((a) => a.dataset.path ?? a.dataset.agent)).toEqual(["research", "/r/prs/8/chat"]);
+    // That line is the Agents row's parts (AgentSignals): live state, PR state + number, the merge
+    // mark, CI, the preview link and the last report. Its PR is not listed again as a chip.
+    const line = one("agent-signals", first)!;
+    expect(one("task-agent", line)!.dataset.path).toBe("/r/prs/8/chat");
+    expect(one("run-spinner", line)).toBeDefined();
+    expect(one("state-pill", line)!.textContent).toBe("In review");
+    expect(one("pr-link", line)!.getAttribute("href")).toBe("https://x/8");
+    expect(one("merge-mark", line)!.textContent).toBe("Merge when green");
+    expect(one("ci-chip", line)!.dataset.status).toBe("failing");
+    expect(one("pr-preview-inline", line)!.getAttribute("href")).toBe("https://preview/8");
+    expect(one("report-line", line)!.textContent).toBe("Fixed the Safari login.");
+    expect(one("task-pr", first)).toBeUndefined();
     // Show done: the finished task joins, and the URL says so.
     await click(one("task-show-done")!.querySelector<HTMLElement>('[data-slot="switch"]')!);
     expect(location.search).toBe("?done=1");
@@ -167,7 +219,7 @@ describe("the Tasks page", () => {
     seed();
     await open("/");
     await waitFor(() => rows().length === 2);
-    const [worker, named] = all("task-agent", rows()[0]!);
+    const [named, worker] = all("task-agent", rows()[0]!);
     await click(named!);
     expect(getDefaultStore().get(orchestratorTabAtom)).toBe("research");
     expect(location.pathname).not.toBe("/tasks/1"); // the row under the link did not open
@@ -260,6 +312,16 @@ describe("a task's page", () => {
     await waitFor(() => one("task-heading")?.textContent?.includes("Fix the login"));
     expect(one("task-note")!.textContent).toContain("Found the cause.");
     expect(one("task-pr-list")!.textContent).toContain("from an agent's branch");
+    // The PR card and the agent card draw the board's parts too: the state pill and CI on the PR,
+    // the live state and the last report under the worker.
+    const pr = one("task-pr", one("task-pr-list"))!;
+    expect(pr.dataset.state).toBe("open");
+    expect(pr.querySelector("a")!.getAttribute("href")).toBe("https://x/8");
+    expect(one("state-pill", pr)!.textContent).toBe("In review");
+    expect(one("ci-chip", pr)!.dataset.status).toBe("failing");
+    const items = all("task-agent-item", one("task-agent-list"));
+    expect(one("report-line", items[0]!)!.textContent).toBe("Fixed the Safari login.");
+    expect(one("agent-signals", items[1]!)).toBeUndefined(); // a named agent has no board row
     const prForm = one("task-link-pr") as HTMLFormElement;
     await type(prForm.querySelector("input")!, "12");
     await act(async () => { prForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await flush(); await flush(); });
@@ -282,6 +344,44 @@ describe("a task's page", () => {
   test("an unknown task says so", async () => {
     await open("/tasks/99");
     expect((await waitFor(() => one("task-missing")))!.textContent).toContain("no task t99");
+  });
+});
+
+describe("an agent's tasks", () => {
+  test("an Agents row expands to the tasks its agent works on; a row with no task has no toggle; a task opens its page", async () => {
+    seed();
+    apiFake.agentsData = [...apiFake.agentsData!, { branch: "feat-none", worktreePath: "/wt/feat-none" }];
+    await open("/agents");
+    const row = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="workstream-row"][data-branch="feat-ci"]'));
+    const toggle = await waitFor(() => one("row-tasks-toggle", row));
+    expect(toggle.getAttribute("aria-label")).toBe("1 task");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(one("row-tasks")).toBeUndefined();
+    expect(one("row-tasks-toggle", document.querySelector<HTMLElement>('[data-slot="workstream-row"][data-branch="feat-none"]')!)).toBeUndefined();
+    await click(toggle);
+    expect(location.pathname).toBe("/agents"); // the toggle is not the row: no agent page
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const panel = one("row-tasks")!;
+    expect(panel.dataset.branch).toBe("feat-ci");
+    expect(panel.id).toBe(toggle.getAttribute("aria-controls")!);
+    const link = one("task-link", panel)!;
+    expect(link.dataset.task).toBe("1");
+    expect(link.textContent).toContain("t1");
+    expect(link.textContent).toContain("Fix the login");
+    expect(one("task-state", panel)!.textContent).toBe("in progress");
+    await click(link);
+    expect(location.pathname).toBe("/tasks/1");
+  });
+
+  test("the agent page's Details card lists its tasks; an agent with none says so", async () => {
+    seed();
+    await open("/r/prs/8");
+    const tasks = await waitFor(() => one("detail-tasks")?.querySelector<HTMLElement>('[data-slot="task-link"]') ? one("detail-tasks") : undefined);
+    expect(all("task-link", tasks).map((l) => l.dataset.task)).toEqual(["1"]);
+    apiFake.agentsData = [...apiFake.agentsData!, { branch: "feat-other", worktreePath: "/wt/feat-other" }];
+    await act(async () => { await store.refresh(); await flush(); await flush(); });
+    act(() => navigate("/r/local/feat-other"));
+    expect((await waitFor(() => one("detail-tasks")))!.textContent).toContain("No task links this agent.");
   });
 });
 

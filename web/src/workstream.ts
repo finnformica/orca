@@ -5273,3 +5273,12 @@ export function listContinuation(value: string, start: number, end: number): { t
   const text = value.slice(0, start) + "\n" + next + after + value.slice(lineEnd);
   return { text, caret: start + 1 + next.length };
 }
+
+/** An agent's last report as one line (views/AgentParts.tsx `ReportLine`, on the Tasks page and the
+ *  agent rows): a run error first, else the latest outcome, else the raw result. Undefined while
+ *  nothing finished. The first readable line only (`firstLine`), so markdown never leaks into a row. */
+export function agentReportLine(row: { agentStatus?: string; agentError?: string; agentOutcome?: { outcome: string }; agentResult?: string }, max = 140): { text: string; error: boolean } | undefined {
+  if (row.agentStatus === "error" && row.agentError?.trim()) return { text: firstLine(row.agentError, max), error: true };
+  const text = firstLine(row.agentOutcome?.outcome || row.agentResult || "", max);
+  return text ? { text, error: false } : undefined;
+}

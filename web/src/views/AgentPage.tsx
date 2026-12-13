@@ -1,7 +1,7 @@
 // The agent page — Vercel's single-deployment page, adapted, shared by the PR page and the local-
 // session page. A Details card (the failure box where Vercel shows "Build Failed", else the agent's
 // last outcome; then Created / Status / Duration / State, Model / Instance / PR / Preview, and the
-// Source: branch → base and the latest commit) on Overview; the conversation lives on its own Chat
+// Source: branch → base and the latest commit, then the tasks it works on) on Overview; the conversation lives on its own Chat
 // tab — exactly the viewport below the header and tabs, no card, no page scroll.
 import type { ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ExternalLink, GitBranch, GitCommitHorizontal, GitPullRequest } from "lucide-react";
@@ -14,7 +14,8 @@ import { modelLabel } from "../../../shared/models";
 import { Detail, Pill, StatusDot, VCard } from "@/components/console";
 import { Tip } from "@/components/ui/tip";
 import { ChatPanel } from "./Chat";
-import { TONE_DOT, TONE_LABEL } from "./Agents";
+import { TONE_DOT, TONE_LABEL, TaskLinks } from "./AgentParts";
+import { useAgentTasks } from "@/lib/useTasks";
 import { StatusHoverCard } from "./StatusCard";
 import { Markdown } from "./PrDetail";
 import { PreviewCell, PrPreviewButton } from "./PreviewControl";
@@ -29,6 +30,7 @@ export function DetailsCard({ row, summary, actions, extra }: { row: Row; summar
   const instance = rowInstance(row, thisInstance());
   const model = row.agentMeta?.model ?? modelLabel(modelFor(row));
   const outcome = row.agentOutcome?.outcome || row.agentResult;
+  const tasks = useAgentTasks(row.repo, row.branch);
   return (
     <VCard slot="agent-details" title="Agent details" aside={<><PreviewCell row={row} /><PrPreviewButton row={row} />{actions}</>}>
       <div className="grid gap-6 p-4 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
@@ -64,6 +66,9 @@ export function DetailsCard({ row, summary, actions, extra }: { row: Row; summar
               {last && <div className="flex min-w-0 items-center gap-1.5 text-sm"><GitCommitHorizontal className="size-3.5 shrink-0" /><code className="font-mono">{last.hash.slice(0, 7)}</code><span className="truncate">{last.subject}</span></div>}
               {summary && <div className="text-muted-foreground text-xs">{summary.commits.length} commit{summary.commits.length === 1 ? "" : "s"} · <span className="text-geist-green">+{summary.additions}</span> <span className="text-geist-red">−{summary.deletions}</span> across {summary.files.length} files</div>}
             </div>
+          </Detail>
+          <Detail label="Tasks" slot="detail-tasks">
+            <TaskLinks tasks={tasks} empty={<span className="text-muted-foreground">No task links this agent.</span>} />
           </Detail>
           {extra}
         </div>
