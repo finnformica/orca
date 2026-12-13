@@ -1381,7 +1381,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
     case "ask": return askVerb(cfg, ag, b, words, args);
     case "task": return taskTool(cfg, ag.name, words, args);
     case "agent": return agentVerb(cfg, ag, words, args);
-    default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, ask, agent, handoff, cloudflare, slack, gmail, granola`);
+    default: throw new Error(`unknown command "${verb}". Commands: board, machine, spawn, send [--replace], queue [cancel <id>], address, archive, stop [--drop-queue], sweep [--confirm], merge --when-green, preview [--status | --push-to-template [--confirm]], status, chats, read, notes, memory, wake, task, ask, agent, handoff, cloudflare, slack, gmail, granola`);
   }
 }
 

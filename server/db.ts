@@ -1425,9 +1425,9 @@ export const MIGRATIONS: MigrationStep[] = [
       SELECT p.user_id, w.id, p.repo, p.number, w.created_at, 'backfill'
       FROM pr_state p
       JOIN LATERAL (
-        SELECT id, created_at FROM workstream w
-        WHERE w.user_id = p.user_id AND w.repo = p.repo AND w.branch = p.branch
-        ORDER BY (w.archived_at IS NULL) DESC, w.created_at DESC LIMIT 1
+        SELECT x.id, x.created_at FROM workstream x
+        WHERE x.user_id = p.user_id AND x.repo = p.repo AND x.branch = p.branch
+        ORDER BY (x.archived_at IS NULL) DESC, x.created_at DESC LIMIT 1
       ) w ON true
       JOIN task t ON t.origin_workstream_id = w.id AND t.origin = 'backfill'
       ON CONFLICT DO NOTHING;
