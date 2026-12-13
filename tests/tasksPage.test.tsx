@@ -29,7 +29,7 @@ describe("task view rules (pure)", () => {
     task({ id: 2, title: "Working", status: "in_progress", shown: "in progress", owner: "chief", repo: "r", updatedAt: NOW - 9 }),
     task({ id: 3, title: "Awaiting", status: "done", shown: "awaiting delivery", repo: "r" }),
     task({ id: 4, title: "Shipped", status: "done", shown: "done", kind: "research" }),
-    task({ id: 5, title: "Merged under it", status: "in_progress", shown: "done", repo: "r" }),
+    task({ id: 5, title: "Merged under it", status: "in_progress", shown: "done", repo: "r", updatedAt: NOW - 1 }), // older than 4: newest first
   ];
 
   test("the default view hides finished tasks, keeps a done task that awaits its PR, and orders by state then newest", () => {
