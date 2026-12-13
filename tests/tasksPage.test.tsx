@@ -11,7 +11,8 @@ import { apiFake } from "./apiFake";
 import * as store from "@/store";
 import { App } from "@/App";
 import { navigate } from "@/lib/route";
-import { orchestratorTabAtom } from "@/lib/atoms";
+import { addNewOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
+import { endTypeahead } from "@/lib/orchestratorOpen";
 import { EMPTY_TASK_QUERY, agentLabel, agentRef, agentTarget, filterTasks, parseTaskQuery, taskFacets, taskFinished, taskQueryString } from "@/lib/taskView";
 import type { TaskView } from "../shared/tasks";
 
@@ -86,7 +87,14 @@ afterEach(async () => {
   container?.remove();
   document.body.innerHTML = "";
   apiFake.reset();
-  getDefaultStore().set(orchestratorTabAtom, "");
+  // A named agent's link opens the orchestrator: close it and end its typeahead capture, which holds
+  // letter keys for a while, so the next test file starts with no overlay and live shortcuts.
+  endTypeahead();
+  const s = getDefaultStore();
+  for (const a of [orchestratorOpenAtom, addNewOpenAtom, quickAskOpenAtom]) s.set(a, false);
+  s.set(orchestratorTabAtom, "");
+  s.set(orchestratorPrefillAtom, null);
+  localStorage.clear();
   await act(async () => { await store.refresh(); });
   navigate("/");
 });
