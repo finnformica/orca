@@ -130,7 +130,9 @@ describe("bin/orca-yield-hook", () => {
   });
   afterAll(() => server.stop(true));
   const run = async (base: string, stdin: string) => {
-    const proc = Bun.spawn([process.execPath, YIELD_HOOK, base, "run-7"], { stdin: new Blob([stdin]), stdout: "pipe" });
+    const proc = Bun.spawn([process.execPath, YIELD_HOOK, base, "run-7"], { stdin: "pipe", stdout: "pipe" });
+    proc.stdin.write(stdin);
+    proc.stdin.end();
     const out = await new Response(proc.stdout).text();
     return { code: await proc.exited, out: JSON.parse(out) };
   };
