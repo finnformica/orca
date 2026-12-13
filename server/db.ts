@@ -1354,7 +1354,7 @@ export const MIGRATIONS: MigrationStep[] = [
     // agent's) and with PRs. `agent_pr` links an agent to a PR other than its own branch's. The
     // backfill gives each workstream outside `@orca` with no task link one task, linked to it and to
     // its branch's PRs (the live workstream of a branch wins, else the newest archived one). A rerun
-    // adds nothing: it skips a workstream with a task link, and the links are ON CONFLICT DO NOTHING.
+    // adds nothing: each INSERT ends in a NOT EXISTS guard (tests/migrations.test.ts requires that form).
     sql: `
       CREATE TABLE IF NOT EXISTS task (
         id BIGSERIAL PRIMARY KEY,
@@ -1420,7 +1420,7 @@ export const MIGRATIONS: MigrationStep[] = [
       INSERT INTO task_agent (user_id, task_id, workstream_id, linked_at, linked_by)
       SELECT t.user_id, t.id, t.origin_workstream_id, t.created_at, 'backfill'
       FROM task t WHERE t.origin = 'backfill' AND t.origin_workstream_id IS NOT NULL
-      ON CONFLICT DO NOTHING;
+        AND NOT EXISTS (SELECT 1 FROM task_agent x WHERE x.task_id = t.id AND x.workstream_id = t.origin_workstream_id);
       INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by)
       SELECT p.user_id, w.id, p.repo, p.number, w.created_at, 'backfill'
       FROM pr_state p
@@ -1430,12 +1430,12 @@ export const MIGRATIONS: MigrationStep[] = [
         ORDER BY (x.archived_at IS NULL) DESC, x.created_at DESC LIMIT 1
       ) w ON true
       JOIN task t ON t.origin_workstream_id = w.id AND t.origin = 'backfill'
-      ON CONFLICT DO NOTHING;
+      WHERE NOT EXISTS (SELECT 1 FROM agent_pr x WHERE x.workstream_id = w.id AND x.repo = p.repo AND x.number = p.number);
       INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by)
       SELECT a.user_id, t.id, a.repo, a.number, a.linked_at, 'backfill'
       FROM agent_pr a JOIN task t ON t.origin_workstream_id = a.workstream_id AND t.origin = 'backfill'
       WHERE a.linked_by = 'backfill'
-      ON CONFLICT DO NOTHING;`,
+        AND NOT EXISTS (SELECT 1 FROM task_pr x WHERE x.task_id = t.id AND x.repo = a.repo AND x.number = a.number);`,
   },
 ];
 
