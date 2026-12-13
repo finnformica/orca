@@ -7,7 +7,7 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { getDefaultStore } from "jotai";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, GitPullRequest, ListTodo, MessageSquare, Plus, X } from "lucide-react";
+import { ChevronDown, GitPullRequest, ListTodo, MessageSquare, Plus, Quote, X } from "lucide-react";
 import { api } from "../api";
 import { useRepos, useWorkstreams, type Row } from "../store";
 import { TerminalDialog } from "@/components/Terminal";
@@ -175,6 +175,7 @@ function TaskRow({ t }: { t: TaskView }) {
       <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
         <span data-slot="task-kind">{t.kind}</span>
         <Owner owner={t.owner} />
+        <SourceLink source={t.source} />
         {t.agents.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-agents">{t.agents.map((a) => <AgentLink key={a.workstreamId} a={a} />)}</span>}
         {t.prs.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-prs">{t.prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}</span>}
         <span className="ml-auto">updated {ago(t.updatedAt)}</span>
@@ -188,6 +189,23 @@ function Owner({ owner }: { owner?: string }) {
   return owner
     ? <span className="flex items-center gap-1" data-slot="task-owner">owner <AgentPill name={owner} label={sideLabel(agentSide(owner))} /></span>
     : <span data-slot="task-owner">owner: you</span>;
+}
+
+/** The user's own message that asked for this task (shared/taskSource.ts `sourceLink`), linked to
+ *  it in the orchestrator chat: the chat reads its `turn` and `message` query params and scrolls to
+ *  the turn that holds it. */
+function SourceLink({ source }: { source: TaskView["source"] }) {
+  if (!source?.link) return null;
+  const href = source.link;
+  return (
+    <span className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+      <Quote className="size-3" />
+      <a href={href} data-slot="task-source" className="hover:underline"
+        onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); navigate(href); }}>
+        From your message
+      </a>
+    </span>
+  );
 }
 
 /** A linked agent, as a link to its chat. A click here never opens the row under it. */
@@ -358,6 +376,7 @@ export function TaskPage({ id }: { id: number }) {
           <span>{t.kind}</span>
           {t.repo ? <RepoBadge repo={t.repo} /> : <span>no repo</span>}
           <Owner owner={t.owner} />
+          <SourceLink source={t.source} />
           <span>made {ago(t.createdAt)} by {t.origin === "user" ? "you" : t.origin}</span>
           <span>updated {ago(t.updatedAt)}</span>
           {t.doneAt && <span>done {ago(t.doneAt)}</span>}
