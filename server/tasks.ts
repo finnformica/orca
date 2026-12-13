@@ -6,8 +6,9 @@ import * as db from "./db";
 import * as agents from "./agents";
 import { agentBranch } from "../shared/agents";
 import { ORCHESTRATOR_REPO } from "../web/src/workstream";
+import { ERRAND_REPO } from "../shared/errands";
 import {
-  branchPrCounts, doneRefusal, parseAgentRef, parsePrRef, parseTaskKind, parseTaskStatus, taskProblems, taskRef, taskShownState,
+  branchPrCounts, doneRefusal, parseAgentRef, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, taskProblems, taskRef, taskShownState,
   type Task, type TaskAgentLink, type TaskKind, type TaskOrigin, type TaskPrLink, type TaskStatus, type TaskView,
 } from "../shared/tasks";
 
@@ -48,14 +49,14 @@ async function views(tasks: Task[]): Promise<TaskView[]> {
       SELECT ta.task_id, p.repo, p.number, p.state, p.title, p.url, p.branch, p.merged_at, p.closed_at
       FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
       JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
-      WHERE ta.task_id IN ${sql(ids)} AND w.repo <> ${ORCHESTRATOR_REPO} AND w.archived_at IS NULL
+      WHERE ta.task_id IN ${sql(ids)} AND w.repo <> ${ORCHESTRATOR_REPO} AND w.repo <> ${ERRAND_REPO} AND w.archived_at IS NULL
       ORDER BY p.number` as Record<string, unknown>[],
   }));
   const opt = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
   return tasks.map((t) => {
     const agentsOf: TaskAgentLink[] = agentRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
       workstreamId: Number(r.workstream_id), repo: String(r.repo), branch: String(r.branch ?? ""), archived: r.archived_at !== null,
-      linkedAt: Number(r.linked_at), linkedBy: String(r.linked_by),
+      linkedAt: Number(r.linked_at), linkedBy: String(r.linked_by), chat: taskAgentChat({ repo: String(r.repo), branch: String(r.branch ?? "") }),
     }));
     const prs: TaskPrLink[] = linkRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
       repo: String(r.repo), number: Number(r.number), via: "link" as const,
