@@ -2060,7 +2060,7 @@ const ORCA_COMMANDS = [
   "      --source <message id>|none (on spawn and task add): the user message the task comes from. Without it, a",
   "                                  task made in a wake the user's message started links to that message, and a",
   "                                  spawn's brief carries the user's own words. Name the id when the wake holds",
-  "                                  several messages (their ids follow ## From the user); none: no source",
+  "                                  several messages (their ids follow the user's messages); none: no source",
   "  orca spawn --task <id> | --kind research|review|deploy|ops  --title … --model <id> --objective … --output … --boundaries …",
   "      With NO --repo (or with --errand): an errand for ONE task with no repo, branch or PR (research, a deploy check,",
   "                                  a review, ops). It gets its own directory, conversation and queue, and reports to",
@@ -2260,7 +2260,7 @@ const ORCA_COMMANDS = [
  *  under it) whose verb is in `verbs`. One list, so the two cannot drift apart. */
 /** How the orchestrator turns the user's asks into tasks (task-first phase 4, docs/design/task-first.md §13). */
 export const TASKS_FROM_USER = [
-  "Each new ask in `## From the user` is a task. Make one task for each ask: `orca spawn` makes it for its worker,",
+  "Each new ask in the user's messages is a task. Make one task for each ask: `orca spawn` makes it for its worker,",
   "`orca task add` makes one with no worker yet (research, a later step). Orca links each task to the user message",
   "that started this wake, and a spawn gives the worker the user's own words. When the wake holds several messages,",
   "name the right one with `--source <id>`. A change to work that already has a task is `orca send --task <id>`, not",

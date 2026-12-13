@@ -140,7 +140,7 @@ test("TS4: task add in a user wake links to the message; the API shows it", asyn
   const ask = "look into why previews boot slowly";
   const id = await queued(`[new draft] repo: r\n\n${ask}`);
   await inWake([`[new draft] repo: r\n\n${ask}`], [id]);
-  const out = await taskTool(cfg(), "chief", ["add"], { title: "Slow preview boot", kind: "research" });
+  const out = await orchestrator.tool(cfg(), "task", { _: ["add"], title: "Slow preview boot", kind: "research" });
   expect(out).toContain(`From the user's message #${id}.`);
   const { handleTasks } = await import("../server/taskRoutes");
   const res = await handleTasks(new Request("http://x/api/tasks/1"), new URL("http://x/api/tasks/1"), {});
@@ -170,18 +170,18 @@ test("TS6: --source names another message, --source none and --no-source turn it
   const now = await queued("add a response cache");
   await inWake(["add a response cache"], [now]);
 
-  await taskTool(cfg(), "chief", ["add"], { title: "Cache docs", source: String(older) });
+  await orchestrator.tool(cfg(), "task", { _: ["add"], title: "Cache docs", source: String(older) });
   expect((await tasks.get(1))!.source).toMatchObject({ messageIds: [older], agent: "chief", link: `/orchestrator?agent=chief&message=${older}` });
   expect((await tasks.get(1))!.source!.wakeRunId).toBeUndefined(); // not this wake's message
 
-  await taskTool(cfg(), "chief", ["add"], { title: "Off", source: "none" });
+  await orchestrator.tool(cfg(), "task", { _: ["add"], title: "Off", source: "none" });
   expect((await tasks.get(2))!.source).toBeUndefined();
-  await taskTool(cfg(), "chief", ["add"], { title: "Off too", "no-source": "" });
+  await orchestrator.tool(cfg(), "task", { _: ["add"], title: "Off too", "no-source": "" });
   expect((await tasks.get(3))!.source).toBeUndefined();
 
-  await expect(taskTool(cfg(), "chief", ["add"], { title: "x", source: "99999" })).rejects.toThrow("--source 99999: no such message");
+  await expect(orchestrator.tool(cfg(), "task", { _: ["add"], title: "x", source: "99999" })).rejects.toThrow("--source 99999: no such message");
   const report = await queued(`${WORKER_EVENT_MARKER} r/x "X" — done`);
-  await expect(taskTool(cfg(), "chief", ["add"], { title: "x", source: `m${report}` })).rejects.toThrow("not a message the user wrote");
+  await expect(orchestrator.tool(cfg(), "task", { _: ["add"], title: "x", source: `m${report}` })).rejects.toThrow("not a message the user wrote");
   await expect(orchestrator.tool(cfg(), "spawn", { ...brief, source: "abc" })).rejects.toThrow("--source must be a message id");
   expect(Object.keys(await db.enrichment("r"))).toEqual([]); // a refused source stops the spawn before launch
 
