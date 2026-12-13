@@ -55,5 +55,5 @@ test("TSRC5: a task-entry message is the user's own, a wake's source, and its wo
   const p = orchestratorPrompt({ fresh: false, board: "(empty)", messages: [ask], ids: [2] });
   expect(p).toContain("opens with `[new task]`");
   expect(p).toContain("make exactly ONE task for it");
-  expect(p).toContain("Message ids of the user's messages above (for --source): #2.");
+  expect(p).toContain("Message id of the user's messages above (for --source): #2."); // one message: singular
 });
