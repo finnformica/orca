@@ -368,7 +368,7 @@ test("Q10: an Ask shows in the orchestrator's panel AT ONCE — as sending, then
   expect(panel().querySelector('[data-slot="chat-sending"]')!.textContent).toContain(text);
   expect(occurrences()).toBe(1);
   // The bridge queues it (the orchestrator is mid-wake) — no event is published for that.
-  apiFake.queuedData.set("orchestrator", [{ id: 7, repo: "@orca", branch: "orchestrator", instruction: text, attachments: [], createdAt: 3 }]);
+  apiFake.queuedData.set("orchestrator", [{ id: 7, repo: "@orca", branch: "orchestrator", instruction: newTaskMessage(text), attachments: [], createdAt: 3 }]);
   await act(async () => { apiFake.releaseOrchestratorMessage?.(); await flush(); });
   await untilGone(() => panel().querySelector('[data-slot="chat-sending"]'));
   expect(panel().textContent).toContain("queued — sends when the current run finishes");
