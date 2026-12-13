@@ -12,7 +12,7 @@ import * as store from "@/store";
 import { App } from "@/App";
 import { navigate } from "@/lib/route";
 import { orchestratorTabAtom } from "@/lib/atoms";
-import { EMPTY_TASK_QUERY, agentRef, agentTarget, filterTasks, parseTaskQuery, taskFacets, taskFinished, taskQueryString } from "@/lib/taskView";
+import { EMPTY_TASK_QUERY, agentLabel, agentRef, agentTarget, filterTasks, parseTaskQuery, taskFacets, taskFinished, taskQueryString } from "@/lib/taskView";
 import type { TaskView } from "../shared/tasks";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,7 +60,10 @@ describe("task view rules (pure)", () => {
   test("an agent's chat: a named agent opens its tab; a worker its agent page's Chat tab", () => {
     expect(agentTarget({ repo: "@orca", branch: "orchestrator" }, [])).toEqual({ agent: "chief" });
     expect(agentTarget({ repo: "@orca", branch: "research" }, [])).toEqual({ agent: "research" });
-    expect(agentTarget({ repo: "r", branch: "feat/x" }, [])).toEqual({ path: "/r/local/feat%2Fx/chat" });
+    // No board row (a closed worker, an errand): no agent page, so the conversation modal.
+    expect(agentTarget({ repo: "r", branch: "feat/x" }, [])).toEqual({ chat: { repo: "r", branch: "feat/x" } });
+    expect(agentTarget({ repo: "@errand", branch: "t12" }, [])).toEqual({ chat: { repo: "@errand", branch: "t12" } });
+    expect(agentLabel({ repo: "@errand", branch: "t12" }, [])).toBe("errand t12");
     expect(agentTarget({ repo: "r", branch: "feat-x" }, [{ repo: "r", branch: "feat-x", lane: "IN_REVIEW", prNumber: 7 }])).toEqual({ path: "/r/prs/7/chat" });
     expect(agentRef({ repo: "@orca", branch: "orchestrator" })).toBe("chief");
     expect(agentRef({ repo: "r", branch: "feat-x" })).toBe("r/feat-x");
@@ -162,6 +165,21 @@ describe("the Tasks page", () => {
     expect(location.pathname).not.toBe("/tasks/1"); // the row under the link did not open
     await click(worker!);
     expect(location.pathname).toBe("/r/prs/8/chat");
+  });
+
+  test("an errand (no board row) opens its recorded turns in the conversation modal, not a dead page", async () => {
+    apiFake.tasksData = [task({
+      id: 4, title: "Check the deploy", kind: "deploy", status: "in_progress", shown: "in progress",
+      agents: [{ workstreamId: 12, repo: "@errand", branch: "t4", archived: false, linkedAt: NOW, linkedBy: "agent" }],
+    })];
+    await open("/");
+    await waitFor(() => rows().length === 1);
+    const link = one("task-agent", rows()[0]!)!;
+    expect(link.dataset.chat).toBe("@errand/t4");
+    expect(link.textContent).toContain("errand t4");
+    await click(link);
+    expect(location.pathname).toBe("/"); // no navigation: neither the task nor an agent page
+    expect(await waitFor(() => document.querySelector<HTMLDialogElement>("dialog[open]"))).toBeTruthy();
   });
 
   test("a load failure shows the error and Retry, never a blank page", async () => {

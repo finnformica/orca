@@ -9,7 +9,8 @@ import { getDefaultStore } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, GitPullRequest, ListTodo, MessageSquare, Plus, X } from "lucide-react";
 import { api } from "../api";
-import { useRepos, useWorkstreams } from "../store";
+import { useRepos, useWorkstreams, type Row } from "../store";
+import { TerminalDialog } from "@/components/Terminal";
 import { ago } from "../workstream";
 import { TASK_KINDS, statusLabel, type TaskAgentLink, type TaskKind, type TaskPrLink, type TaskView } from "../../../shared/tasks";
 import { agentSide, sideLabel } from "../../../shared/rooms";
@@ -203,6 +204,7 @@ function AgentLink({ a }: { a: TaskAgentLink }) {
       </button>
     );
   }
+  if ("chat" in target) return <AgentChatLink a={a} label={label} chat={target.chat} />;
   return (
     <a href={target.path} data-slot="task-agent" data-path={target.path} onKeyDown={stop}
       onClick={(e) => { stop(e); if (e.metaKey || e.ctrlKey) return; e.preventDefault(); navigate(target.path); }}
@@ -211,6 +213,26 @@ function AgentLink({ a }: { a: TaskAgentLink }) {
     </a>
   );
 }
+
+/** An agent session with no agent page (an errand, a closed worker): its recorded turns in the
+ *  conversation modal. It has no live worktree, so the composer refuses and names the way: the
+ *  orchestrator (`orca send --task <id>` continues an errand). */
+function AgentChatLink({ a, label, chat }: { a: TaskAgentLink; label: string; chat: { repo: string; branch: string } }) {
+  const [open, setOpen] = useState(false);
+  const row: Row = { ...chat, hasRemote: false, title: label, prompt: "", lane: "LOCAL" };
+  return (
+    <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <button type="button" data-slot="task-agent" data-chat={`${chat.repo}/${chat.branch}`} onClick={() => setOpen(true)}
+        className={cn("bg-selected text-selected-foreground hover:text-foreground inline-flex h-5 max-w-56 min-w-0 items-center gap-1 rounded-full px-2 text-[12px]", a.archived && "opacity-60")}>
+        <MessageSquare className="size-3 shrink-0" /><span className="truncate">{label}</span>{a.archived && <span className="shrink-0">· closed</span>}
+      </button>
+      {open && <TerminalDialog row={row} open onClose={() => setOpen(false)} send={refuseSend} />}
+    </span>
+  );
+}
+const refuseSend = async (): Promise<void> => {
+  throw new Error("This session has no live worktree. Ask the orchestrator to continue it.");
+};
 
 /** A linked PR: its number (to GitHub), its state and, while open, the board's CI chip. */
 function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {

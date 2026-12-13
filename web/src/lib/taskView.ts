@@ -3,6 +3,7 @@
 // The shown state itself is shared/tasks.ts `taskShownState`; the server computes it.
 import { TASK_KINDS, taskRef, type TaskAgentLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { AGENTS_REPO, agentOfBranch } from "../../../shared/integrations";
+import { ERRAND_REPO } from "../../../shared/errands";
 import { detailPath } from "../workstream";
 
 /** Every shown state, in the order the page lists them (work in hand first, finished last). */
@@ -71,18 +72,21 @@ export function taskFacets(tasks: TaskView[]): { repo: [string, number][]; owner
 }
 
 /** Where a linked agent's chat is: a named agent (`@orca`) opens the orchestrator's panel on its tab;
- *  a worker opens its agent page's Chat tab (a PR's page when the board has its PR). */
-export type AgentTarget = { agent: string } | { path: string };
+ *  a worker on the board opens its agent page's Chat tab (a PR's page when the board has its PR). A
+ *  session with no board row (an errand under `@errand`, or a closed worker) has no agent page: its
+ *  recorded turns open in the conversation modal (`chat`). */
+export type AgentTarget = { agent: string } | { path: string } | { chat: { repo: string; branch: string } };
 export function agentTarget(a: Pick<TaskAgentLink, "repo" | "branch">, rows: { repo: string; branch: string; lane?: string; prNumber?: number }[]): AgentTarget {
   if (a.repo === AGENTS_REPO) return { agent: agentOfBranch(a.branch) };
   const row = rows.find((r) => r.repo === a.repo && r.branch === a.branch);
-  const base = (row && detailPath(row)) ?? `/${a.repo}/local/${encodeURIComponent(a.branch)}`;
-  return { path: `${base}/chat` };
+  const base = row && detailPath(row);
+  return base ? { path: `${base}/chat` } : { chat: { repo: a.repo, branch: a.branch } };
 }
 
 /** A linked agent's label: the named agent, else the card's title, else the branch. */
 export function agentLabel(a: Pick<TaskAgentLink, "repo" | "branch">, rows: { repo: string; branch: string; title?: string }[]): string {
   if (a.repo === AGENTS_REPO) return agentOfBranch(a.branch);
+  if (a.repo === ERRAND_REPO) return `errand ${a.branch}`;
   return rows.find((r) => r.repo === a.repo && r.branch === a.branch)?.title || a.branch;
 }
 

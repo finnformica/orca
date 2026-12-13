@@ -1318,12 +1318,23 @@ the task was made). `task list|show` read (ask); other subcommands need work.
 **The Tasks page is the home page** (`/`, `views/Tasks.tsx`, rules pure in `lib/taskView.ts`; the
 Overview moved to `/overview`, `G O`; Tasks is `G T`). One row per task: shown state, kind, owner,
 agents (each opens its chat: a worker's agent page Chat tab, a named agent's tab in the orchestrator's
-panel) and PRs (number to GitHub, state, the board's CI chip). Filters (status = shown state, kind,
+panel, and a session with no board row — an errand, a closed worker — its turns in the conversation
+modal, whose composer refuses and points to the orchestrator) and PRs (number to GitHub, state, the board's CI chip). Filters (status = shown state, kind,
 repo, owner) and Show done live in the URL; finished = shown `done` or `closed without delivery`, so a
 done task that awaits its PR still shows. It reads open tasks AND `status=done` (two reads, so old
 done tasks never push an open one past the server's limit), every 10 s and whenever the board's rows
 change. `/tasks/<id>`: text, note, report, agents, PRs, status, Mark done (the delivery rule), Reopen,
 link and unlink. New task is a dialog (title, text, kind, repo).
+**Errands** (phase 3, `shared/errands.ts`, `server/errands.ts`): a session for ONE non-code task with
+no repo, branch or PR. A `workstream` row under the reserved repo `@errand`, branch `t<id>` (no
+schema change), cwd `<state dir>/errands/t<id>`. `orca spawn` with no `--repo` and a `--task` (or a
+`--kind research|review|deploy|ops`, which makes the task) starts one; `orca send --task <id>`
+resumes it or queues; `orca queue --task <id>`; `orca task assign <id> --new` briefs one from the
+task. It launches through `agent.runAgent` (same MCP lockdown, yield hook, cgroup, secret masking),
+permission = `orchestratorShell` (scoped under an outside grant), no check gate. It reports to the
+chief like a worker; autoPr, the push read, the merge queue, upkeep and cleanup skip it. index.ts's
+queued launcher sends `@errand` messages to `errands.launchQueued`. The task API's agent links carry
+`chat` (`/api/turns?repo=…&branch=…`); `orca board` lists errands.
 
 ## Agent memory (`orca memory`, `orca wake`, the Memory page)
 
