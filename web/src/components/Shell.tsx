@@ -63,9 +63,9 @@ export const navRow = (collapsed: boolean, active = false) => cn(
   collapsed && "md:justify-center md:px-0",
 );
 export const NAV: { to: string; label: string; Icon: typeof LayoutGrid; match: (r: Route) => boolean; badge?: (compact: boolean) => ReactNode }[] = [
+  { to: "/overview", label: "Overview", Icon: LayoutGrid, match: (r) => r.name === "overview" },
   // The home page: every task, its agents and its PRs (views/Tasks.tsx; docs/design/task-first.md).
   { to: "/", label: "Tasks", Icon: ListTodo, match: (r) => r.name === "tasks" || r.name === "task" },
-  { to: "/overview", label: "Overview", Icon: LayoutGrid, match: (r) => r.name === "overview" },
   // An agent's own page (PR or local detail) is "inside" Agents, as a deployment is inside Deployments.
   { to: "/agents", label: "Agents", Icon: Boxes, match: (r) => r.name === "agents" || r.name === "pr" || r.name === "local" },
   // The five lanes of cards (views/Board.tsx). Settings can hide it (`ui.showBoard`, navShown).
