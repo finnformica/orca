@@ -37,6 +37,7 @@ import type { Notice } from "../../../shared/inbox";
 import { BrandIcon, brandTitle } from "@/components/BrandIcon";
 import { activityCounts, closeOpenMarkdown, createHold, runLabel, stepDuration, stepInFlight, stepKey, stepRow, stepRuns, toolDetail, toolLabel, workedLabel, workSteps, type StepStatus } from "../steps";
 import { agentLabel, groupSteps, outcomeLead, withoutFinalEcho } from "../../../shared/agent";
+import { steerSegments } from "../../../shared/yield";
 import { ChatComposer } from "@/components/ChatComposer";
 import { useSlashCommands } from "@/components/SlashCommands";
 import { ComposerAttachment } from "@/components/ComposerAttachment";
@@ -620,13 +621,24 @@ function Reply({ turn, loadSteps, compact }: { turn: AgentTurn; loadSteps?: () =
   // A turn is written at launch, so an interrupted run (bridge restart, kill) stays visible as an
   // unfinished exchange rather than vanishing.
   const live = !turn.finishedAt;
-  const all = groupSteps(live ? turn.steps ?? [] : withoutFinalEcho(turn.steps ?? [], turn.response));
+  // A user message steered into the run (shared/yield.ts) splits the steps: the work before it, the
+  // message as your bubble, the agent's short answer, then the rest of the turn.
+  const segments = steerSegments(groupSteps(live ? turn.steps ?? [] : withoutFinalEcho(turn.steps ?? [], turn.response)));
+  const all = segments.at(-1)!.work;
   // Live, a message after the last call is the text being written — maybe the answer — so it reads
   // below the block, where the answer lands, not inside it.
   const tail = live && all.at(-1)?.kind === "text" ? all.at(-1) : undefined;
   const work = tail ? all.slice(0, -1) : all;
   return (
     <>
+      {segments.slice(0, -1).map((seg, i) => (
+        <div key={`steer-${i}`} data-slot="steered">
+          <Activity steps={seg.work} live={false} />
+          <UserBubble text={seg.message ?? ""} files={[]} clamp={longMessage(seg.message ?? "")} slot="steered-message" className="my-2"
+            footer={<div className="text-muted-foreground text-right text-[10px]" data-slot="steered-note">sent during the turn · {clockOf(seg.at)}</div>} />
+          {seg.reply && <div data-slot="steered-reply" className="mb-2"><ChatMarkdown>{seg.reply}</ChatMarkdown></div>}
+        </div>
+      ))}
       <Activity steps={work} live={live} startedAt={turn.startedAt} finishedAt={turn.finishedAt} load={turn.steps ? undefined : loadSteps} />
       {live ? (
         <div className="space-y-1 text-neutral-500">
@@ -1376,6 +1388,8 @@ function ChatPanelFor({ row, send, controls, prefill, outbox, author, size = "pa
       step: (runId, steps) => {
         // A whole message supersedes the text that streamed ahead of it.
         if (steps.some((st) => st.kind === "text")) setDrafts((d) => (runId in d ? omit(d, runId) : d));
+        // A message steered into the run (shared/yield.ts) left the queue: its queued copy goes.
+        if (steps.some((st) => st.kind === "message")) void loadQueued();
         setTurns((prev) => prev?.map((t) => (t.id === runId ? { ...t, steps: [...(t.steps ?? []), ...steps] } : t)) ?? prev);
       },
       delta: (runId, text) => setDrafts((d) => ({ ...d, [runId]: (d[runId] ?? "") + text })),

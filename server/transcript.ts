@@ -53,8 +53,17 @@ const nextSeq = new Map<string, number>();
 /** Append steps to a run's transcript, returning what was written (bounded) so the caller can publish
  *  it to any open chat stream — this module knows nothing about branches. Never throws: a history
  *  write must not break the run. */
-export async function append(runId: string, steps: AgentStep[]): Promise<AgentStep[]> {
-  if (!steps.length) return [];
+export function append(runId: string, steps: AgentStep[]): Promise<AgentStep[]> {
+  if (!steps.length) return Promise.resolve([]);
+  // One write at a time per run: the stream reader and the steer hook (shared/yield.ts) both append,
+  // and two writes in parallel read the same next sequence number.
+  const next = (chains.get(runId) ?? Promise.resolve()).then(() => appendNow(runId, steps));
+  chains.set(runId, next);
+  return next;
+}
+const chains = new Map<string, Promise<unknown>>();
+
+async function appendNow(runId: string, steps: AgentStep[]): Promise<AgentStep[]> {
   try {
     let seq = nextSeq.get(runId) ?? await outbox.nextStepSeq(runId);
     if (seq > MAX_STEPS) return [];
@@ -102,4 +111,5 @@ export async function numbered(runId: string, opts: { tail?: number; afterSeq?: 
 /** Drop the in-memory sequence counter for a finished run (the rows stay — they ARE the history). */
 export function forget(runId: string): void {
   nextSeq.delete(runId);
+  chains.delete(runId);
 }

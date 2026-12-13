@@ -223,10 +223,13 @@ export type OrcaConfig = {
    *  subagents. Worth turning off on a shared box: it reads every worker's output, so a shell makes
    *  that output a path to running commands outside any worktree. */
   orchestratorShell?: boolean;
-  /** Yield on a user message (shared/yield.ts) — ON unless set to false. A message from the user to a
-   *  busy agent (the chief, a named agent, a worker) stops the run at its next tool call, and the next
-   *  run starts on the same conversation with that message. Off: the message waits for the run to end. */
+  /** A user message to a busy agent (shared/yield.ts) — ON unless set to false. Off: the message waits
+   *  for the run to end. On, `userMessageMode` says how. */
   yieldOnHumanMessage?: boolean;
+  /** How a busy agent (the chief, a named agent, a worker) takes a user message at its next tool call.
+   *  `steer` (default): the message goes into the running turn, and the agent answers briefly and goes
+   *  on, or switches to it. `stop`: the run stops, and the next run starts with the message. */
+  userMessageMode?: "steer" | "stop";
   /** Named agents (docs/design/named-agents-and-memory.md §7.4). `default`: the agent that gets what
    *  names no agent (a problem worker report, a message to no agent, a link with no agent); a name that
    *  is no active row reads as the first active agent (server/agents.ts defaultAgent). Settings >

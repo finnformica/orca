@@ -1,12 +1,27 @@
-// Yield on a human message (chorca's tool-boundary guard, docs/research: deep-dive R1). Every Claude
-// run gets a PreToolUse and a PostToolUse hook (bin/orca-yield-hook). The hook asks the bridge
-// (`POST /api/agent/yield`) whether a message from the USER waits in this run's queue. If yes, the
-// hook stops the turn at that tool call, the run ends as a stopped turn (work, commits and session
-// kept), and the queue starts the next run on the same conversation with the user's message first.
+// A user message to a busy agent (chorca's tool-boundary guard, docs/research: deep-dive R1). Every
+// Claude run gets a PreToolUse and a PostToolUse hook (bin/orca-yield-hook). The hook asks the bridge
+// (`POST /api/agent/yield`) whether a message from the USER waits in this run's queue. Two modes
+// (`userMessageMode`):
+// - `steer` (the default): at the next PostToolUse the bridge claims the message (it is delivered, no
+//   later run takes it) and hands it to the running agent as the hook's `additionalContext`. The agent
+//   answers briefly and keeps going, or switches to the new ask. The turn does not stop. The chat
+//   shows the message as a `message` step inside the turn (`steerSegments`).
+// - `stop` (the old behaviour): the hook stops the turn at that tool call, the run ends as a stopped
+//   turn (work, commits and session kept), and the queue starts the next run with the message first.
 // Pure: the rules only. server/agent.ts asks, index.ts answers, the script carries.
 import type { Grant } from "./integrations";
 import { agentSide, turnRoute, workerSide, type Side } from "./rooms";
-import type { TurnOrigin } from "./agent";
+import type { AgentStep, TurnOrigin } from "./agent";
+
+/** What a run does with a user message that waits in its queue. `off`: nothing (it runs next). */
+export type UserMessageMode = "steer" | "stop" | "off";
+
+/** The mode from the app config: `yieldOnHumanMessage: false` is off (the old switch), else
+ *  `userMessageMode`, which is `steer` unless set to `stop`. Pure. */
+export function userMessageMode(cfg: { yieldOnHumanMessage?: boolean; userMessageMode?: string }): UserMessageMode {
+  if (cfg.yieldOnHumanMessage === false || cfg.userMessageMode === "off") return "off";
+  return cfg.userMessageMode === "stop" ? "stop" : "steer";
+}
 
 /** What the model reads when the hook stops its tool call. */
 export const YIELD_INSTRUCTION =
@@ -17,7 +32,10 @@ export const YIELD_STOP_REASON = "Orca stopped this turn at a tool call: a new m
 export const YIELD_NOTE = "stopped at a tool call for a new message from the user. The work so far stands; the next turn starts with that message";
 
 /** A queued message as the rule reads it. */
-export type QueuedLike = { repo: string; branch: string; instruction: string; origin?: TurnOrigin; sender?: Side; grant?: Grant };
+export type QueuedLike = {
+  repo: string; branch: string; instruction: string; origin?: TurnOrigin; sender?: Side; grant?: Grant;
+  replyTo?: unknown; attachments?: readonly string[]; secrets?: readonly string[];
+};
 
 /** Is this queued message from the user (Finn), not from an agent, a worker report or Orca's own
  *  automation (autofix, upkeep, a background resume, an event, a scheduled wake)? An outside sender
@@ -65,4 +83,59 @@ const shWord = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 export function yieldHookSettings(command: readonly string[]): { hooks: Record<string, unknown> } {
   const entry = [{ matcher: "*", hooks: [{ type: "command", command: command.map(shWord).join(" "), timeout: 10 }] }];
   return { hooks: { PreToolUse: entry, PostToolUse: entry } };
+}
+
+/** What the model reads when a user message is steered into its run (PostToolUse
+ *  `additionalContext`). Claude Code adds it to the conversation after the tool result, and the
+ *  model reads it on its next request in the same turn. */
+export function steerContext(text: string): string {
+  return [
+    "Orca: the user sent you a new message while you work. Orca took it off the queue, so it does not come again. The message:",
+    "<user-message>",
+    text,
+    "</user-message>",
+    "Decide now:",
+    "- A question or a small note: answer it briefly in your next text reply, then continue your current work.",
+    "- It changes or replaces your current work: switch to what the user asks now.",
+    "Do not end your turn only to answer it.",
+  ].join("\n");
+}
+
+/** The index of the queued message to steer into this run now, or -1. The oldest USER message that
+ *  the running turn can take as it is: no reply target (a channel message's answer goes back to its
+ *  channel), no files (they are materialised at launch) and no secrets (they go into a run's env at
+ *  launch). Such a message waits and runs next. The same run conditions as `shouldYield`. Pure. */
+export function steerableIndex(run: { action?: string; queue?: false; toAgent: boolean }, queue: readonly QueuedLike[]): number {
+  if (run.action === "compact") return -1;
+  if (run.queue === false && !run.toAgent) return -1;
+  return queue.findIndex((m) => isHumanQueued(m, run.toAgent) && !m.replyTo && !m.attachments?.length && !m.secrets?.length);
+}
+
+/** The hook's answer for a steer: only on PostToolUse (the tool already ran; nothing is denied). Pure. */
+export function steerHookOutput(text: string): Record<string, unknown> {
+  return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: steerContext(text) } };
+}
+
+/** The step a steered message is in the run's transcript: the chat draws it as the user's bubble
+ *  inside the running turn. */
+export const steerStep = (text: string, at = Date.now()): AgentStep => ({ at, kind: "message", text });
+
+/** One part of a turn's steps, split at each steered message: the work before it, then the message
+ *  and the agent's text right after it (its short answer, up to the next tool call or thinking).
+ *  The last part has no message: it is the turn's work up to the end. A turn with no steered message
+ *  is one part with all its steps. Pure. */
+export type SteerSegment = { work: AgentStep[]; message?: string; reply?: string; at?: number };
+export function steerSegments(steps: readonly AgentStep[]): SteerSegment[] {
+  const out: SteerSegment[] = [];
+  let work: AgentStep[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]!;
+    if (s.kind !== "message") { work.push(s); continue; }
+    const replies: string[] = [];
+    while (steps[i + 1]?.kind === "text") replies.push(steps[++i]!.text ?? "");
+    out.push({ work, message: s.text ?? "", at: s.at, ...(replies.length ? { reply: replies.join("\n\n") } : {}) });
+    work = [];
+  }
+  out.push({ work });
+  return out;
 }

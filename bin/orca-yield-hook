@@ -2,7 +2,8 @@
 // `orca-yield-hook <bridge url> <run id>` — the PreToolUse / PostToolUse hook of every Claude run
 // (shared/yield.ts, wired by server/agent.ts `agentCommand`). Claude Code passes the hook event as
 // JSON on stdin; this asks the bridge whether a message from the user waits for this run and prints
-// the bridge's answer (Claude Code hook output). It never blocks a tool by mistake: a bridge that is
+// the bridge's answer (Claude Code hook output): the message as `additionalContext` (steer), or a
+// stop (the `stop` mode). It never blocks a tool by mistake: a bridge that is
 // down, slow or answers an error gives `{}`, and the exit code is always 0.
 const [base = "", runId = ""] = process.argv.slice(2);
 let out = "{}";
@@ -12,7 +13,8 @@ try {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ runId, event: input.hook_event_name ?? "PreToolUse" }),
-    signal: AbortSignal.timeout(3_000),
+    // Under the hook's own 10 s: a steer claims the message before it answers.
+    signal: AbortSignal.timeout(8_000),
   });
   if (res.ok) {
     const answer = (await res.json()) as { hook?: Record<string, unknown> };
