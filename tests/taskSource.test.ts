@@ -15,7 +15,7 @@ test("TSRC1: the marker round-trips, keeps only references, and a new text keeps
   expect(splitSource(withSource("", { messageIds: [5] }))).toEqual({ text: "", source: { messageIds: [5] } });
   expect(withSource(stored, splitSource(stored).source)).toBe(stored); // idempotent
   expect(withSource("Plain", undefined)).toBe("Plain");
-  expect(splitSource("Plain <!-- orca:source not json -->")).toEqual({ text: "Plain" });
+  expect(splitSource("Plain\n\n<!-- orca:source {not json} -->")).toEqual({ text: "Plain" });
   expect(sourceLink({ messageIds: [12], wakeRunId: "run-1", agent: "assistant" })).toBe("/orchestrator?agent=assistant&turn=run-1&message=12");
 });
 

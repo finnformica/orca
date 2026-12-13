@@ -23,8 +23,7 @@ export async function resolveSource(args: Record<string, unknown>, wake: WakeInf
     if (!isOwnUserMessage(r.instruction)) throw new Error(`--source ${id}: not a message the user wrote in their own chat`);
   }
   // The wake's turn links only when the messages are this wake's.
-  const inWake = wake && flag.ids.every((id) => wake.ids.includes(id));
-  return { messageIds: flag.ids, ...(inWake ? { wakeRunId: wake.runId } : {}), agent };
+  return { messageIds: flag.ids, ...(wake && flag.ids.every((id) => wake.ids.includes(id)) ? { wakeRunId: wake.runId } : {}), agent };
 }
 
 /** The user's words of a source, joined from its rows (a gone row reads as missing). */
