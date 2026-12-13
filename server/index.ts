@@ -47,6 +47,7 @@ import { AGENT_VERBS, agentOfBranch, cleanReportsTo, defaultAgentName } from "..
 import * as scheduledWake from "./scheduledWake";
 import { handleMemory } from "./memoryRoutes";
 import { handleTasks } from "./taskRoutes";
+import * as tasks from "./tasks";
 import * as primary from "./primary";
 import { scrubbedEnv } from "./env";
 import * as mergeQueue from "./mergeQueue";
@@ -196,6 +197,13 @@ const bootReconcile = primary.whenUp(async () => {
   const cfg = await loadConfig();
   for (const a of await orchestrator.agentRefs()) await orchestrator.recover(cfg, reconcile, { agent: a.name });
 }, "orca: boot reconcile failed");
+// Catch up tasks whose workstream's PR went unlinked (archived, or linked before linkPrToTasks
+// existed): once per primary takeover, never forwarded (Postgres only).
+primary.whenUp(async () => {
+  if (PREVIEW_BRIDGE) return;
+  const linked = await tasks.sweepPrLinks("orca:sweep");
+  if (linked) console.log(`orca: linked ${linked} task(s) to a PR they were missing`);
+}, "orca: task PR link sweep failed");
 
 // Runs still going under a lease are adopted, not written off: when each exits, its turn is finished
 // from the session file and the orchestrator hears about it, as if the bridge had never restarted.

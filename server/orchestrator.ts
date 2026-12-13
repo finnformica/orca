@@ -443,6 +443,8 @@ async function autoPr(cfg: OrcaConfig, repoName: string, branch: string, run: ag
     const pr = await verbs.openWorkerPr(repo, branch, run.key, { outcome: run.structured, response: run.result });
     if (!pr) return undefined;
     void mergeQueue.tick(cfg).catch(() => {}); // a branch already marked merge-when-green is picked up now
+    // So a task linked to this workstream shows the PR even once the workstream later archives.
+    await tasks.linkPrToTasks(repoName, branch, pr.number, "orca:autopr").catch(db.logUnlessDown("orca: task PR link failed"));
     return `Orca opened PR #${pr.number}: ${pr.url}`;
   } catch (e) {
     return `Orca could not open its PR: ${e instanceof Error ? e.message : String(e)}`;

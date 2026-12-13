@@ -229,6 +229,54 @@ export async function linkWorkstream(ids: number[], repo: string, branch: string
   await markStarted(ids, now);
 }
 
+/** Link a PR to every task a branch's workstream (live or archived) is linked to: `agent_pr` and
+ *  `task_pr`, so a task still shows its delivery once the workstream archives and the live
+ *  branch-join (`views`'s `branchRows`) no longer sees it. Called when Orca opens the PR (autoPr)
+ *  and when the board first sees one on the branch (prSync) — a no-op where no task is linked. */
+export async function linkPrToTasks(repo: string, branch: string, number: number, by: string, now = Date.now()): Promise<void> {
+  await db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
+    await tx`
+      INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by)
+      SELECT w.user_id, w.id, ${repo}, ${number}, ${now}, ${by}
+      FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
+      WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch}
+      ON CONFLICT DO NOTHING`;
+    const linked = await tx`
+      INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by)
+      SELECT DISTINCT w.user_id, ta.task_id, ${repo}, ${number}, ${now}, ${by}
+      FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
+      WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch}
+      ON CONFLICT DO NOTHING RETURNING task_id` as { task_id: string | number }[];
+    if (linked.length) await tx`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id IN ${tx(linked.map((r) => Number(r.task_id)))}`;
+  }));
+}
+
+/** Catch up every task-linked workstream whose branch has a PR with no `agent_pr` / `task_pr` link
+ *  yet: a task linked (or a workstream archived) before `linkPrToTasks` existed. Run once at
+ *  startup (primary.whenUp), so an old task shows the right state without a manual `orca task
+ *  link`. Idempotent: a rerun links nothing new. Returns how many tasks got a new PR link. */
+export async function sweepPrLinks(by: string, now = Date.now()): Promise<number> {
+  return db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
+    await tx`
+      INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by)
+      SELECT DISTINCT w.user_id, w.id, p.repo, p.number, ${now}, ${by}
+      FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
+      JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
+      WHERE w.user_id = ${user()} AND NOT EXISTS (SELECT 1 FROM agent_pr x WHERE x.workstream_id = w.id AND x.repo = p.repo AND x.number = p.number)
+      ON CONFLICT DO NOTHING`;
+    const linked = await tx`
+      INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by)
+      SELECT DISTINCT w.user_id, ta.task_id, p.repo, p.number, ${now}, ${by}
+      FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
+      JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
+      WHERE w.user_id = ${user()} AND NOT EXISTS (SELECT 1 FROM task_pr x WHERE x.task_id = ta.task_id AND x.repo = p.repo AND x.number = p.number)
+      ON CONFLICT DO NOTHING RETURNING task_id` as { task_id: string | number }[];
+    const ids = [...new Set(linked.map((r) => Number(r.task_id)))];
+    if (ids.length) await tx`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id IN ${tx(ids)}`;
+    return ids.length;
+  }));
+}
+
 /** An agent session's tasks and PRs: its agent_pr rows plus the PRs of its own branch. */
 export async function forAgent(repo: string, branch: string): Promise<{ tasks: TaskView[]; prs: { repo: string; number: number; state: string; title: string; via: "link" | "branch" }[] }> {
   const { taskRows, prRows } = await db.withRetry(async (sql) => {
