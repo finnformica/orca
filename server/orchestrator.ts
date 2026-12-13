@@ -12,6 +12,7 @@
 // ladder applies to it like any other conversation — resume while the context is healthy, reset onto
 // the portable transcript at 80% — and a reset loses nothing it was told to keep.
 import { mkdirSync } from "fs";
+import { humanFirstIndex, isHumanQueued } from "../shared/yield";
 import { join } from "path";
 import * as agent from "./agent";
 import * as db from "./db";
@@ -598,7 +599,11 @@ async function drain(cfg: OrcaConfig, ag: AgentRef): Promise<void> {
   // still interrupted it, just a turn later.
   if (onlyCleanReports(pending.map((m) => m.instruction)) && await workersRunning(cfg)) return;
   await patch(ag, { wakes: human ? 0 : wakes + 1 });
-  await wake(cfg, ag, [], pending[0]?.grant); // the oldest message's grant group; the rest wait for the next drain
+  // A user message goes first (shared/yield.ts): its grant group (yours, `full`) wakes now, ahead of
+  // an older outside sender's group. Else the oldest message's grant group. The rest wait for the
+  // next drain. In the wake's prompt your words come first too (`## From the user`).
+  const lead = pending[humanFirstIndex(pending, (m) => isHumanQueued(m, true))];
+  await wake(cfg, ag, [], lead?.grant);
 }
 
 async function wake(cfg: OrcaConfig, ag: AgentRef, fresh: string[], grant?: Grant, freshReplyTo?: ReplyTo): Promise<void> {

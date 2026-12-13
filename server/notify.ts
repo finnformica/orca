@@ -46,6 +46,7 @@ async function titleOf(repo: string, branch: string): Promise<string | undefined
 export async function onRunFinished(run: RunFinished): Promise<void> {
   const { repo, branch } = run.options;
   if (!repo || !branch || run.status === "running") return; // a repo-level run (Slack) belongs to no workstream
+  if (run.yielded) return; // it stopped for your own message, and the next run answers it (shared/yield.ts)
   const orchestrator = repo === ORCHESTRATOR_REPO;
   const title = orchestrator ? "Orca" : await titleOf(repo, branch);
   const common = { repo, branch, runId: run.runId, title };

@@ -28,6 +28,9 @@ import { homedir, tmpdir } from "os";
 import { join, resolve } from "path";
 import { stateDir } from "./state";
 import { mcpArgs, mcpLockdown, type McpAllow } from "./mcp";
+import { humanFirstIndex, isHumanQueued, shouldYield, YIELD_NOTE, yieldHookOutput, yieldHookSettings } from "../shared/yield";
+import { AGENTS_REPO } from "../shared/integrations";
+import { API_PORT } from "./ports";
 type McpLockdown = ReturnType<typeof mcpLockdown>;
 
 /** Persist a turn, but never let the history write break the run that produced it. Repo-level runs
@@ -187,6 +190,9 @@ export type RunFinished = {
   exit: { code: number; timedOut: boolean; budgetReached: boolean; stderr: string; stop?: RunStop; usageLimit?: boolean };
   /** A queued follow-up (an autofix, a typed instruction) launched straight after: not idle yet. */
   continued: boolean;
+  /** The yield hook stopped it for a user message (shared/yield.ts): status `stopped`, and the next
+   *  run starts with that message. Nobody needs a notification for it. */
+  yielded?: boolean;
   /** The run committed in a repo whose gate is GitHub CI: its verdict for `sha` comes later
    *  (server/ciGate.ts), so `check` is unset and the worker report waits for it. */
   ciPending?: { sha: string };
@@ -798,7 +804,7 @@ export function parseCursorOutput(raw: string): { sessionId?: string; result?: s
 // all three CLIs' arg parsers read that leading dash as an unknown option and the run dies before the
 // agent ever sees the prompt — e.g. claude `error: unknown option '- gather children…'`. Reproduced
 // and each `--` form verified against the real CLIs (see multiAgent.test's leading-dash case).
-export function agentCommand(provider: AgentProvider, cwd: string, prompt: string, resume?: string, sessionId?: string, model?: string, permissionMode: PermissionMode = "ask", maxBudgetUsd?: number, allowedTools?: string[], scoped?: ScopedRules, mcp?: McpLockdown): string[] {
+export function agentCommand(provider: AgentProvider, cwd: string, prompt: string, resume?: string, sessionId?: string, model?: string, permissionMode: PermissionMode = "ask", maxBudgetUsd?: number, allowedTools?: string[], scoped?: ScopedRules, mcp?: McpLockdown, yieldHook?: readonly string[]): string[] {
   // `model` is the card's pinned model (shared/models.ts) or the config default; unset → each CLI's own.
   const m = model ? ["--model", model] : [];
   if (provider === "codex") {
@@ -828,12 +834,16 @@ export function agentCommand(provider: AgentProvider, cwd: string, prompt: strin
   // `scoped` (a "work" grant): dontAsk + the rules of scopedRules, never bypassPermissions.
   // `mcp` (server/mcp.ts): only Orca's MCP config, never the repo's `.mcp.json`, and the browser
   // servers' tools denied — a deny rule holds under bypassPermissions too.
+  // `yieldHook` (shared/yield.ts): the PreToolUse / PostToolUse hook that stops the turn at a tool
+  // call when a user message waits. It shares the ONE `--settings` value with a scoped run's rules.
   const deny = [...(permissionMode === "scoped" ? scoped?.deny ?? [] : []), ...(mcp?.deny ?? [])];
+  const hooks = yieldHook?.length ? yieldHookSettings(yieldHook) : undefined;
   const perms = permissionMode === "scoped"
-    ? ["--permission-mode", "dontAsk", "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
+    ? ["--permission-mode", "dontAsk", "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true }, ...hooks }),
       ...(scoped?.addDirs.length ? ["--add-dir", ...scoped.addDirs] : []),
       "--allowedTools", [...(scoped?.allow ?? []), ...(allowedTools ?? [])].join(",")]
-    : ["--permission-mode", permissionMode === "bypass" ? "bypassPermissions" : "default", ...(allowedTools?.length ? ["--allowedTools", allowedTools.join(",")] : [])];
+    : ["--permission-mode", permissionMode === "bypass" ? "bypassPermissions" : "default", ...(allowedTools?.length ? ["--allowedTools", allowedTools.join(",")] : []),
+      ...(hooks ? ["--settings", JSON.stringify(hooks)] : [])];
   return ["claude", "-p", ...perms, ...(deny.length ? ["--disallowedTools", deny.join(",")] : []), ...(mcp ? mcpArgs(mcp) : []), ...m, ...(maxBudgetUsd ? ["--max-budget-usd", String(maxBudgetUsd)] : []), ...(resume ? ["--resume", resume] : ["--session-id", sessionId ?? crypto.randomUUID()]), "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--", prompt];
 }
 
@@ -911,7 +921,8 @@ async function launchRun(key: string, cwd: string, prompt: string, options: Laun
   const proc = Bun.spawn(
     cgroup.scopedCommand(
       agentCommand(provider, cwd, effectivePrompt, options.resume, sessionId, options.model, options.permissionMode, options.maxBudgetUsd, options.allowedTools,
-        options.permissionMode === "scoped" ? scopedRulesHere(cwd, options.scope) : undefined, mcpLockdown(cwd, options.mcpAllow)),
+        options.permissionMode === "scoped" ? scopedRulesHere(cwd, options.scope) : undefined, mcpLockdown(cwd, options.mcpAllow),
+        provider === "claude" ? yieldHookCommand(runId) : undefined),
       // A positive OOM score scoped or not: the bridge's -500 must not pass to its agents.
       { available: scoped, memoryMaxGb, cpuWeight, unit: scopeUnit, slice: cgroup.AGENTS_SLICE, oomScoreAdj: linux ? cgroup.oomScoreAdj() : undefined },
     ),
@@ -1023,7 +1034,11 @@ async function launchRun(key: string, cwd: string, prompt: string, options: Laun
     const finishedAt = Date.now();
     if (meta) meta.durationMs ??= finishedAt - startedAt;
     const structured = result ? parseAgentOutcome(result) : undefined;
-    const wasStopped = stoppedRuns.delete(runId);
+    // A yield (the hook stopped the turn for a user message) is a stop: the work stands, the session
+    // stays resumable, and the queue below starts the next run with that message.
+    const yielded = yieldedRuns.delete(runId) && !stoppedRuns.has(runId);
+    const wasStopped = stoppedRuns.delete(runId) || yielded;
+    if (yielded) result = `${result ? `${result}\n\n` : ""}> Orca: ${YIELD_NOTE}.`;
     // Background tasks still running as the run ended: the wait cap stopped it, or the CLI exited
     // with them. Not after a stop, the idle watch or the hard ceiling — those end the run on purpose.
     // The session is resumed with their output, once: a resumed run that ends the same way is a failure.
@@ -1128,7 +1143,7 @@ async function launchRun(key: string, cwd: string, prompt: string, options: Laun
       }, { replace: true }).catch(db.logUnlessDown("orca: background resume queue failed"));
     }
     const handled = afterRunStarted();
-    runs.set(key, ok
+    runs.set(key, ok || yielded
       ? { status: "done", ...common, check }
       : { status: "error", ...common, error });
     // An instruction typed while this run was in flight goes now. Fire-and-forget and after the run
@@ -1140,7 +1155,7 @@ async function launchRun(key: string, cwd: string, prompt: string, options: Laun
     try {
       await runFinished?.({
         key, cwd, runId, options, status: wasStopped ? "stopped" : ok ? "done" : "error",
-        sessionId: resolvedSessionId, result: result ?? error, structured, check, meta, continued, ...(ciPending ? { ciPending } : {}),
+        sessionId: resolvedSessionId, result: result ?? error, structured, check, meta, continued, ...(ciPending ? { ciPending } : {}), ...(yielded ? { yielded } : {}),
         exit: { code, timedOut: stop !== undefined, budgetReached, stderr: err.trim().slice(-300), ...(stop && !wasStopped ? { stop } : {}), ...(limitHit ? { usageLimit: true } : {}) },
       });
     } catch (e) {
@@ -1342,7 +1357,7 @@ async function dispatchQueued(repo: string, branch: string, options: LaunchOptio
   if (!queuedLauncher) return false;
   let next: db.QueuedMessage | undefined;
   try {
-    next = await db.claimQueuedMessage(repo, branch);
+    next = await claimNext(repo, branch);
     if (!next) return false;
     await queuedLauncher(next);
     return true;
@@ -1354,6 +1369,50 @@ async function dispatchQueued(repo: string, branch: string, options: LaunchOptio
     db.logUnlessDown("orca: queued message dispatch failed")(e);
     return false;
   }
+}
+
+/** Claim the next message for a worker's branch: the oldest USER message first (shared/yield.ts
+ *  `humanFirstIndex`), else the oldest. db.claimQueuedMessage takes only the head, so to reach a user
+ *  message behind automated ones this claims in queue order up to it and puts the others back
+ *  (db.releaseQueuedMessage): they keep their place and go next. */
+async function claimNext(repo: string, branch: string): Promise<db.QueuedMessage | undefined> {
+  const queue = await db.queuedMessages(repo, branch);
+  const first = humanFirstIndex(queue, (m) => isHumanQueued(m, false));
+  if (first <= 0) return db.claimQueuedMessage(repo, branch);
+  const target = queue[first]!.id;
+  const claimed: db.QueuedMessage[] = [];
+  for (let i = 0; i <= first; i++) {
+    const m = await db.claimQueuedMessage(repo, branch);
+    if (!m) break;
+    claimed.push(m);
+    if (m.id === target) break;
+  }
+  // Another claimer took the user message meanwhile: send the head as before.
+  const pick = claimed.find((m) => m.id === target) ?? claimed[0];
+  for (const m of claimed) if (m !== pick) await db.releaseQueuedMessage(m.id).catch(db.logUnlessDown("orca: queued message release failed"));
+  return pick;
+}
+
+/** The argv of a Claude run's yield hook (bin/orca-yield-hook): this bridge's bun, on loopback (always
+ *  bound), with the run id, so nothing in the agent's env can point it elsewhere. */
+export const YIELD_HOOK = new URL("../bin/orca-yield-hook", import.meta.url).pathname;
+export const yieldHookCommand = (runId: string): string[] => [process.execPath, YIELD_HOOK, `http://127.0.0.1:${API_PORT}`, runId];
+
+// Runs the yield hook was told to stop. The exit handler reads this, as it reads stoppedRuns.
+const yieldedRuns = new Set<string>();
+
+/** `POST /api/agent/yield` (the hook): does a USER message wait for this run? Yes marks the run as
+ *  yielded and answers the hook output that stops the turn; no (or an unknown run, or the database
+ *  down) answers `{}`, and the tool goes ahead. */
+export async function yieldCheck(runId: string, event: string): Promise<Record<string, unknown>> {
+  const r = [...runs.values()].find((x) => x.runId === runId && x.status === "running");
+  const repo = r?.options?.repo, branch = r?.options?.branch;
+  if (!r || !repo || !branch) return {};
+  if (yieldedRuns.has(runId)) return yieldHookOutput(event, true); // a later tool call of the same turn
+  const queue = await db.queuedMessages(repo, branch).catch(() => []);
+  if (!shouldYield({ action: r.options?.action, queue: r.options?.queue, toAgent: repo === AGENTS_REPO }, queue)) return {};
+  yieldedRuns.add(runId);
+  return yieldHookOutput(event, true);
 }
 
 /** Send what is queued for an IDLE branch, oldest first. A direct send onto a worktree with older
