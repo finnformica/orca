@@ -126,6 +126,8 @@ describe("bin/orca-yield-hook", () => {
     port: 0,
     async fetch(req) {
       seen.push(await req.json());
+      // Bun's own Response: the preloaded DOM (tests/happydom.ts) replaces the global one, and
+      // Bun.serve does not take happy-dom's.
       return native.Response.json(answer);
     },
   });
