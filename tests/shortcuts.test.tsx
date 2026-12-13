@@ -204,7 +204,11 @@ const press = async (target: EventTarget, key: string, init: KeyboardEventInit =
   await act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); await flush(); await flush(); });
 };
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
-const dialogOpen = (slot: string) => q<HTMLDialogElement>(`[data-slot="${slot}"]`)!.open;
+// Add New (Shell.AddNew) portals its <dialog> straight to document.body, outside the mounted
+// container another test's cleanup removes — so a dialog a prior test file left behind (closed,
+// harmless on its own) can still sit earlier in document order than this mount's. The LAST match
+// is always the one this App instance just rendered; querySelector's first match is not.
+const dialogOpen = (slot: string) => { const all = document.querySelectorAll<HTMLDialogElement>(`[data-slot="${slot}"]`); return all[all.length - 1]!.open; };
 // The side panel stays mounted once opened (reopening is instant): "closed" is its data-state.
 const panel = () => { const p = q('[data-slot="orchestrator-panel"]'); return p && p.dataset.state === "open" ? p : null; };
 const quickAsk = () => q('[data-slot="quick-ask-box"]');
