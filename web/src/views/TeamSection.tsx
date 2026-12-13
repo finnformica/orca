@@ -61,9 +61,9 @@ function TeamRowView({ row }: { row: TeamRow }) {
           </>
         ) : teamLineText(line, now)}
       </span>
-      <Tip label={`Open ${row.label}'s chat`}>
+      <Tip label={`Open ${row.label}'s chat`} className="ml-auto shrink-0">
         <Button type="button" variant="ghost" size="xs" data-slot="team-chat" aria-label={`Open ${row.label}'s chat`}
-          className="ml-auto shrink-0" onClick={() => openAgentChat(row.name)}>
+          onClick={() => openAgentChat(row.name)}>
           <MessageSquare />
         </Button>
       </Tip>
