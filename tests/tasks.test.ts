@@ -50,7 +50,12 @@ describe("pure rules", () => {
     expect(taskShownState(pending, [])).toBe("pending");
     expect(taskShownState(working, [])).toBe("in progress");
     expect(taskShownState(done, [])).toBe("done");
-    expect(taskShownState({ ...working, report: "Findings: …" }, [{ state: "OPEN" }])).toBe("done");
+    // A report delivers when no linked PR is open.
+    expect(taskShownState({ ...working, report: "Findings: …" }, [])).toBe("done");
+    expect(taskShownState({ ...working, report: "Findings: …" }, [{ state: "MERGED" }])).toBe("done");
+    // An open linked PR wins over a report: it still awaits delivery, report or not.
+    expect(taskShownState({ ...working, report: "Findings: …" }, [{ state: "OPEN" }])).toBe("in progress");
+    expect(taskShownState({ ...done, report: "Findings: …" }, [{ state: "OPEN" }])).toBe("awaiting delivery");
     expect(taskShownState(working, [{ state: "MERGED" }, { state: "CLOSED" }])).toBe("done");
     expect(taskShownState(working, [{ state: "MERGED" }, { state: "OPEN" }])).toBe("in progress");
     expect(taskShownState(done, [{ state: "MERGED" }, { state: "OPEN" }])).toBe("awaiting delivery");
@@ -267,5 +272,43 @@ describe("store, backfill, verbs and routes", () => {
 
     // A rerun finds nothing left to link.
     expect(await tasks.sweepPrLinks("orca:sweep")).toBe(0);
+  });
+
+  test("T6: the default list, and a status filter, match the shown state, not the stored status", async () => {
+    // Stored in_progress, but its PR merged: it really is done, so the open (default) list hides it.
+    const merged = await tasks.create({ title: "Add cache", repo: "r" });
+    await db.workstreamId("r", "feat-cache");
+    await tasks.linkWorkstream([merged.id], "r", "feat-cache", "agent:chief");
+    await db.upsertPrStates([pr(20, "feat-cache", "MERGED", { mergedAt: Date.now() })]);
+    expect((await tasks.get(merged.id))!).toMatchObject({ status: "in_progress", shown: "done" });
+
+    // Stored done, but its linked PR is still open: it still awaits delivery, so it stays in the open list.
+    const awaiting = await tasks.create({ title: "Ship login", repo: "r" });
+    await db.workstreamId("r", "feat-login");
+    await tasks.linkWorkstream([awaiting.id], "r", "feat-login", "agent:chief");
+    await db.upsertPrStates([pr(21, "feat-login", "OPEN")]);
+    await tasks.update(awaiting.id, { status: "done" });
+    expect((await tasks.get(awaiting.id))!).toMatchObject({ status: "done", shown: "awaiting delivery" });
+
+    // Stored done with a report AND an open linked PR: the open PR still wins, even with a report.
+    const reported = await tasks.create({ title: "Fix the flake", repo: "r" });
+    await db.workstreamId("r", "feat-flake");
+    await tasks.linkWorkstream([reported.id], "r", "feat-flake", "agent:chief");
+    await db.upsertPrStates([pr(22, "feat-flake", "OPEN")]);
+    await tasks.update(reported.id, { status: "done", report: "Report /home/orca/research/flake.md" });
+    expect((await tasks.get(reported.id))!).toMatchObject({ status: "done", shown: "awaiting delivery" });
+
+    const open = (await tasks.list({})).map((t) => t.id);
+    expect(open).toContain(awaiting.id); // shown "awaiting delivery": still open work
+    expect(open).toContain(reported.id); // a report does not deliver while its PR is open
+    expect(open).not.toContain(merged.id); // shown "done": no longer open work
+
+    const done = (await tasks.list({ status: "done" })).map((t) => t.id);
+    expect(done).toContain(merged.id); // shown "done", even though stored status is in_progress
+    expect(done).not.toContain(awaiting.id); // stored "done", but shown "awaiting delivery": not really done
+    expect(done).not.toContain(reported.id); // stored "done" with a report, but its PR is still open
+
+    const all = (await tasks.list({ all: true })).map((t) => t.id);
+    expect(all).toEqual(expect.arrayContaining([merged.id, awaiting.id]));
   });
 });

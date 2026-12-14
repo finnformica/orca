@@ -82,15 +82,17 @@ export function parseAgentRef(v: unknown): { name: string } | { repo: string; br
   return repo && branch ? { repo, branch } : undefined;
 }
 
-/** The shown state (docs/design/task-first.md §5): a report delivers; else the PRs decide once none
- *  is open and one merged; a done task with an open PR is awaiting delivery. */
+/** The shown state (docs/design/task-first.md §5): an open linked PR always awaits delivery, even
+ *  with a report (a report cannot deliver a task whose PR is still open); else a report delivers;
+ *  else the PRs decide once none is open and one merged; a done task with an open PR is awaiting
+ *  delivery. */
 export function taskShownState(t: Pick<Task, "status" | "report">, prs: Pick<TaskPrLink, "state">[]): TaskShownState {
-  if (t.report?.trim()) return "done";
   const stored = statusLabel(t.status);
-  if (!prs.length) return stored;
   const states = prs.map((p) => p.state?.toUpperCase());
+  if (states.some((s) => s !== undefined && s !== "MERGED" && s !== "CLOSED")) return t.status === "done" ? "awaiting delivery" : stored;
+  if (t.report?.trim()) return "done";
+  if (!prs.length) return stored;
   if (states.some((s) => s === undefined)) return t.status === "done" ? "checking delivery" : stored;
-  if (states.some((s) => s !== "MERGED" && s !== "CLOSED")) return t.status === "done" ? "awaiting delivery" : stored;
   if (states.includes("MERGED")) return "done";
   return t.status === "done" ? "closed without delivery" : stored;
 }
