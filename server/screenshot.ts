@@ -38,6 +38,10 @@ export type ShotRequest = {
    *  ms, wait for a selector. */
   steps?: ShotStep[];
   fullPage?: boolean;
+  /** Set before the page's own scripts run, in `window.localStorage`, for the target's origin only
+   *  (`--local-storage key=value`, repeatable). Skips a first-run UI (a welcome tour, a cookie
+   *  banner) that a click step can never get past because it renders over every page. */
+  localStorage?: Record<string, string>;
   /** Free text kept in the file name (`before`, `after`), so a report can say which is which. */
   label?: string;
   /** Return the page's exceptions, console errors and warnings, and failed requests with the shot. */
@@ -104,9 +108,31 @@ export function parseShotRequest(body: any): ShotRequest {
     url: u.toString(), viewport: viewport ?? DEFAULT_VIEWPORT, dark: !!body.dark,
     waitFor: typeof body.waitFor === "string" && body.waitFor ? body.waitFor : undefined,
     steps, fullPage: !!body.fullPage,
+    localStorage: parseLocalStorage(body.localStorage),
     label: typeof body.label === "string" && body.label ? body.label.replace(/[^\w-]+/g, "-").slice(0, 40) : undefined,
     console: !!body.console,
   };
+}
+
+/** At most this many `--local-storage` pairs, and this long a key or value. Pure. */
+const LOCAL_STORAGE_MAX_PAIRS = 20;
+const LOCAL_STORAGE_KEY_MAX = 200;
+const LOCAL_STORAGE_VALUE_MAX = 2000;
+
+export function parseLocalStorage(v: any): Record<string, string> | undefined {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("localStorage must be an object of key/value strings");
+  const entries = Object.entries(v);
+  if (entries.length === 0) return undefined;
+  if (entries.length > LOCAL_STORAGE_MAX_PAIRS) throw new Error(`localStorage takes at most ${LOCAL_STORAGE_MAX_PAIRS} key/value pairs`);
+  const out: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    if (typeof value !== "string" || !key || key.length > LOCAL_STORAGE_KEY_MAX || value.length > LOCAL_STORAGE_VALUE_MAX) {
+      throw new Error(`each localStorage key and value must be a string (key ≤${LOCAL_STORAGE_KEY_MAX}, value ≤${LOCAL_STORAGE_VALUE_MAX} characters)`);
+    }
+    out[key] = value;
+  }
+  return out;
 }
 
 export function parseViewport(v: string): { width: number; height: number } {
@@ -394,12 +420,27 @@ function connect(url: string): Promise<Cdp> {
   });
 }
 
+/** A script for `Page.addScriptToEvaluateOnNewDocument`: runs before any page script, on every new
+ *  document this session loads, and sets each pair in `window.localStorage` only when that
+ *  document's origin matches the target's — so a login page or a redirect on another origin never
+ *  gets them. Pure. */
+export function localStorageScript(url: string, pairs: Record<string, string>): string {
+  const origin = new URL(url).origin;
+  const sets = Object.entries(pairs)
+    .map(([key, value]) => `try { window.localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)}); } catch (e) {}`)
+    .join(" ");
+  return `if (window.location.origin === ${JSON.stringify(origin)}) { ${sets} }`;
+}
+
 async function capture(cdp: Cdp, req: ShotRequest, log: string[]): Promise<Uint8Array> {
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const s = (method: string, params?: object) => cdp.send(method, params, sessionId);
   const vp = req.viewport ?? DEFAULT_VIEWPORT;
   await s("Page.enable");
+  if (req.localStorage && Object.keys(req.localStorage).length) {
+    await s("Page.addScriptToEvaluateOnNewDocument", { source: localStorageScript(req.url, req.localStorage) });
+  }
   if (req.console) {
     const urls = new Map<string, string>();
     cdp.on((method, params) => {

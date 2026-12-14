@@ -15,8 +15,8 @@ preview. The worker does not start a local database, backend and Vite on the box
 
 `orca-shot --preview` takes the same flags as `orca-shot <url>`: `--viewport 390x844`, `--dark`,
 `--hover`, `--click`, `--right-click`, `--long-press` (with `--ms`), `--press`, `--type`,
-`--wait-for`, `--label` and `--console`. The shot goes through the same box-wide queue and the same
-capped browser.
+`--wait-for`, `--local-storage key=value`, `--label` and `--console`. The shot goes through the
+same box-wide queue and the same capped browser.
 
 The bridge does these steps:
 
