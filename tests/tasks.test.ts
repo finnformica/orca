@@ -268,4 +268,32 @@ describe("store, backfill, verbs and routes", () => {
     // A rerun finds nothing left to link.
     expect(await tasks.sweepPrLinks("orca:sweep")).toBe(0);
   });
+
+  test("T6: the default list, and a status filter, match the shown state, not the stored status", async () => {
+    // Stored in_progress, but its PR merged: it really is done, so the open (default) list hides it.
+    const merged = await tasks.create({ title: "Add cache", repo: "r" });
+    await db.workstreamId("r", "feat-cache");
+    await tasks.linkWorkstream([merged.id], "r", "feat-cache", "agent:chief");
+    await db.upsertPrStates([pr(20, "feat-cache", "MERGED", { mergedAt: Date.now() })]);
+    expect((await tasks.get(merged.id))!).toMatchObject({ status: "in_progress", shown: "done" });
+
+    // Stored done, but its linked PR is still open: it still awaits delivery, so it stays in the open list.
+    const awaiting = await tasks.create({ title: "Ship login", repo: "r" });
+    await db.workstreamId("r", "feat-login");
+    await tasks.linkWorkstream([awaiting.id], "r", "feat-login", "agent:chief");
+    await db.upsertPrStates([pr(21, "feat-login", "OPEN")]);
+    await tasks.update(awaiting.id, { status: "done" });
+    expect((await tasks.get(awaiting.id))!).toMatchObject({ status: "done", shown: "awaiting delivery" });
+
+    const open = (await tasks.list({})).map((t) => t.id);
+    expect(open).toContain(awaiting.id); // shown "awaiting delivery": still open work
+    expect(open).not.toContain(merged.id); // shown "done": no longer open work
+
+    const done = (await tasks.list({ status: "done" })).map((t) => t.id);
+    expect(done).toContain(merged.id); // shown "done", even though stored status is in_progress
+    expect(done).not.toContain(awaiting.id); // stored "done", but shown "awaiting delivery": not really done
+
+    const all = (await tasks.list({ all: true })).map((t) => t.id);
+    expect(all).toEqual(expect.arrayContaining([merged.id, awaiting.id]));
+  });
 });

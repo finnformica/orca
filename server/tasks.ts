@@ -9,7 +9,7 @@ import { agentBranch } from "../shared/agents";
 import { ORCHESTRATOR_REPO } from "../web/src/workstream";
 import { ERRAND_REPO } from "../shared/errands";
 import {
-  branchPrCounts, doneRefusal, parseAgentRef, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, taskProblems, taskRef, taskShownState,
+  branchPrCounts, doneRefusal, parseAgentRef, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, statusLabel, taskProblems, taskRef, taskShownState,
   type Task, type TaskAgentLink, type TaskKind, type TaskOrigin, type TaskPrLink, type TaskStatus, type TaskView,
 } from "../shared/tasks";
 import { splitSource, withSource, type TaskSource } from "../shared/taskSource";
@@ -90,17 +90,21 @@ async function must(id: number): Promise<TaskView> {
 
 export type ListFilter = { all?: boolean; status?: TaskStatus; kind?: TaskKind; repo?: string; owner?: string; limit?: number };
 
-/** Tasks, newest change first. Open ones (stored status not done) unless `all` or a `status`. */
+/** Tasks, newest change first. Open ones (SHOWN state not done) unless `all` or a `status` — a
+ *  status filter also matches the shown state, not the stored one, so a stored-done task still
+ *  awaiting its PR reads as its shown state, not "done" (docs/design/task-first.md §5). The shown
+ *  state needs the PR join `views()` does, so the filter runs after it; the limit is applied after
+ *  the filter too (kind/repo/owner, which do not depend on PRs, still narrow the SQL query). */
 export async function list(f: ListFilter = {}): Promise<TaskView[]> {
   const rows = await db.withRetry((sql) => sql`
     SELECT * FROM task WHERE user_id = ${user()}
-      AND (${f.status ?? null}::text IS NULL OR status = ${f.status ?? null})
-      AND (${f.status ?? null}::text IS NOT NULL OR ${!!f.all}::boolean OR status <> 'done')
       AND (${f.kind ?? null}::text IS NULL OR kind = ${f.kind ?? null})
       AND (${f.repo ?? null}::text IS NULL OR repo = ${f.repo ?? null})
       AND (${f.owner ?? null}::text IS NULL OR owner_agent = ${f.owner ?? null})
-    ORDER BY updated_at DESC, id DESC LIMIT ${f.limit ?? 200}` as Promise<Row[]>);
-  return views(rows.map(toTask));
+    ORDER BY updated_at DESC, id DESC` as Promise<Row[]>);
+  const views_ = await views(rows.map(toTask));
+  const open = f.status ? (t: TaskView) => t.shown === statusLabel(f.status!) : f.all ? () => true : (t: TaskView) => t.shown !== "done";
+  return views_.filter(open).slice(0, f.limit ?? 200);
 }
 
 export type NewTask = { title: string; text?: string; kind?: unknown; repo?: string; owner?: string; status?: unknown; origin?: TaskOrigin; source?: TaskSource };
