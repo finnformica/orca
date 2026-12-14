@@ -15,7 +15,7 @@ import { App } from "@/App";
 import { navigate } from "@/lib/route";
 import { addNewOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { endTypeahead } from "@/lib/orchestratorOpen";
-import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prsBesideAgents, taskFacets, taskFinished, taskQueryString, tasksByAgent } from "@/lib/taskView";
+import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prsBesideAgents, taskFacets, taskFinished, taskPrs, taskQueryString, taskStatus, tasksByAgent } from "@/lib/taskView";
 import { agentReportLine } from "@/workstream";
 import type { TaskView } from "../shared/tasks";
 
@@ -104,6 +104,23 @@ describe("tasks and agents, both ways (pure)", () => {
     expect(prsBesideAgents(t, [])).toEqual(t.prs); // no board row: every PR stays a chip
   });
 
+  test("taskStatus: ONE status; a live worker decides it only while the task is in progress, the most urgent one first", () => {
+    const inProgress = { shown: "in progress" as const };
+    expect(taskStatus(inProgress, [])).toEqual({ label: "In progress" });
+    expect(taskStatus(inProgress, ["neutral"])).toEqual({ label: "In progress" }); // an idle worker adds nothing
+    expect(taskStatus(inProgress, ["running"])).toEqual({ label: "Running", tone: "running" });
+    expect(taskStatus(inProgress, ["running", "failed", "attention"])).toEqual({ label: "Error", tone: "failed" });
+    expect(taskStatus({ shown: "awaiting delivery" }, ["running"])).toEqual({ label: "Awaiting delivery" });
+    expect(taskStatus({ shown: "done" }, [])).toEqual({ label: "Done" });
+  });
+
+  test("taskPrs: the linked PRs, then a live worker's PR the task does not list yet, each once", () => {
+    const t = { agents: [{ repo: "r", branch: "feat-a" }, { repo: "r", branch: "feat-b" }], prs: [{ repo: "r", number: 4, via: "branch" as const }] };
+    const rows = [{ repo: "r", branch: "feat-a", prNumber: 4 }, { repo: "r", branch: "feat-b", prNumber: 7, prUrl: "https://x/7", title: "B", lane: "DONE" }];
+    expect(taskPrs(t, rows)).toEqual([{ repo: "r", number: 4, via: "branch" }, { repo: "r", number: 7, url: "https://x/7", title: "B", branch: "feat-b", state: "MERGED", via: "branch" }]);
+    expect(taskPrs(t, [])).toEqual(t.prs);
+  });
+
   test("agentReportLine: an error first, else the outcome's first readable line, else the raw result; nothing before a run ends", () => {
     expect(agentReportLine({})).toBeUndefined();
     expect(agentReportLine({ agentOutcome: { outcome: "## Fixed\n**Safari** login works." } })).toEqual({ text: "Fixed", error: false });
@@ -159,10 +176,14 @@ const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) =
   await flush();
 });
 const rows = () => all("task-row");
+const DIFF = [
+  "diff --git a/web/src/a.ts b/web/src/a.ts", "index 1..2 100644", "--- a/web/src/a.ts", "+++ b/web/src/a.ts",
+  "@@ -1,2 +1,3 @@", " keep", "-old", "+new", "+more", "",
+].join("\n");
 
 function seed() {
   apiFake.agentsData = [{ branch: "feat-ci", worktreePath: "/wt/feat-ci", agentStatus: "running", agentResult: "Fixed the Safari login.\nTwo commits." }];
-  apiFake.prsData = [{ number: 8, title: "feat", branch: "feat-ci", url: "https://x/8", state: "OPEN", isDraft: false, ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false, previewUrl: "https://preview/8" }];
+  apiFake.prsData = [{ number: 8, title: "feat", branch: "feat-ci", url: "https://x/8", state: "OPEN", isDraft: false, ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false, previewUrl: "https://preview/8", additions: 12, deletions: 3 }];
   apiFake.enrichmentData.set("r::feat-ci", { mergeWhenGreen: { by: "orchestrator", at: NOW } });
   apiFake.tasksData = [
     task({
@@ -179,7 +200,7 @@ function seed() {
 }
 
 describe("the Tasks page", () => {
-  test("is the home page: rows with state, kind, owner, agents and PRs; done hidden until Show done", async () => {
+  test("is the home page: short rows with ONE status, the PRs with their size and the last report; done hidden until Show done", async () => {
     seed();
     await open("/");
     expect(one("tasks-page")).toBeDefined();
@@ -187,23 +208,27 @@ describe("the Tasks page", () => {
     expect(rows().map((r) => r.dataset.task)).toEqual(["1", "2"]); // in progress first; done is hidden
     const first = rows()[0]!;
     expect(one("task-title", first)!.textContent).toBe("Fix the login");
-    expect(one("task-state", first)!.textContent).toBe("in progress");
-    expect(one("task-kind", first)!.textContent).toBe("code");
-    expect(one("task-owner", first)!.textContent).toContain("owner");
-    // A named agent stays a link in the meta line; the worker on the board gets its own line.
-    expect(all("task-agent", first).map((a) => a.dataset.path ?? a.dataset.agent)).toEqual(["research", "/r/prs/8/chat"]);
-    // That line is the Agents row's parts (AgentSignals): live state, PR state + number, the merge
-    // mark, CI, the preview link and the last report. Its PR is not listed again as a chip.
-    const line = one("agent-signals", first)!;
-    expect(one("task-agent", line)!.dataset.path).toBe("/r/prs/8/chat");
-    expect(one("run-spinner", line)).toBeDefined();
-    expect(one("state-pill", line)!.textContent).toBe("In review");
-    expect(one("pr-link", line)!.getAttribute("href")).toBe("https://x/8");
-    expect(one("merge-mark", line)!.textContent).toBe("Merge when green");
-    expect(one("ci-chip", line)!.dataset.status).toBe("failing");
-    expect(one("pr-preview-inline", line)!.getAttribute("href")).toBe("https://preview/8");
-    expect(one("report-line", line)!.textContent).toBe("Fixed the Safari login.");
-    expect(one("task-pr", first)).toBeUndefined();
+    // ONE status: the task is in progress and its worker runs, so the row says Running (a spinner),
+    // never an "in progress" chip beside the worker's own state.
+    const state = one("task-state", first)!;
+    expect(state.textContent).toBe("Running");
+    expect(state.dataset.shown).toBe("in progress");
+    expect(one("run-spinner", state)).toBeDefined();
+    expect(all("run-spinner", first)).toHaveLength(1);
+    expect(all("status-trigger", first)).toHaveLength(1);
+    // No clutter: no agent chips, kind, owner or "From your message" on the row.
+    for (const slot of ["task-agent", "task-kind", "task-owner", "task-source", "agent-signals"]) expect(one(slot, first)).toBeUndefined();
+    // The PR: the board's parts (state pill, merge mark, CI, preview link) and its size.
+    const pr = one("task-pr", first)!;
+    expect(pr.querySelector("a")!.getAttribute("href")).toBe("https://x/8");
+    expect(one("state-pill", pr)!.textContent).toBe("In review");
+    expect(one("merge-mark", pr)!.textContent).toBe("Merge when green");
+    expect(one("ci-chip", pr)!.dataset.status).toBe("failing");
+    expect(one("pr-preview-inline", pr)!.getAttribute("href")).toBe("https://preview/8");
+    expect(one("task-diff-stat", pr)!.textContent).toBe("+12−3");
+    expect(one("report-line", first)!.textContent).toBe("Fixed the Safari login.");
+    // A task with no worker keeps its shown state.
+    expect(one("task-state", rows()[1]!)!.textContent).toBe("Pending");
     // Show done: the finished task joins, and the URL says so.
     await click(one("task-show-done")!.querySelector<HTMLElement>('[data-slot="switch"]')!);
     expect(location.search).toBe("?done=1");
@@ -220,19 +245,19 @@ describe("the Tasks page", () => {
     await waitFor(() => rows().length === 0 && one("task-list")!.textContent!.includes("No task matches this view."));
   });
 
-  test("an agent link opens that agent's chat and never the task; a named agent opens its tab", async () => {
+  test("on a task's page, an agent link opens that agent's chat; a named agent opens its tab", async () => {
     seed();
-    await open("/");
-    await waitFor(() => rows().length === 2);
-    const [named, worker] = all("task-agent", rows()[0]!);
+    await open("/tasks/1");
+    await waitFor(() => all("task-agent", one("task-agent-list") ?? document.body).length === 2);
+    const [worker, named] = all("task-agent", one("task-agent-list"));
     await click(named!);
     expect(getDefaultStore().get(orchestratorTabAtom)).toBe("research");
-    expect(location.pathname).not.toBe("/tasks/1"); // the row under the link did not open
+    expect(location.pathname).toBe("/tasks/1");
     await click(worker!);
     expect(location.pathname).toBe("/r/prs/8/chat");
   });
 
-  test("a task with a source shows 'From your message', linked to the orchestrator chat, which scrolls to the turn", async () => {
+  test("a task's page with a source shows 'From your message', linked to the orchestrator chat, which scrolls to the turn; the row does not", async () => {
     const now = Date.now();
     apiFake.tasksData = [task({
       id: 5, title: "Fix the flaky test",
@@ -243,11 +268,12 @@ describe("the Tasks page", () => {
     HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { scrolled.push(this.dataset.runId ?? ""); };
     await open("/");
     await waitFor(() => rows().length === 1);
-    const link = one("task-source", rows()[0]!)!;
+    expect(one("task-source", rows()[0]!)).toBeUndefined();
+    await click(rows()[0]!);
+    const link = await waitFor(() => one("task-source"));
     expect(link.textContent).toBe("From your message");
     expect(link.getAttribute("href")).toBe("/orchestrator?agent=chief&turn=wake-1&message=12");
     await click(link);
-    // The row under the link never opens: only the orchestrator chat does.
     expect(location.pathname).toBe("/orchestrator");
     expect(location.search).toBe("?agent=chief&turn=wake-1&message=12");
     await waitFor(() => one("orchestrator-page"));
@@ -256,9 +282,9 @@ describe("the Tasks page", () => {
 
   test("a task with no source shows no 'From your message' link", async () => {
     seed();
-    await open("/");
-    await waitFor(() => rows().length === 2);
-    expect(one("task-source", rows()[0]!)).toBeUndefined();
+    await open("/tasks/1");
+    await waitFor(() => one("task-heading")?.textContent?.includes("Fix the login"));
+    expect(one("task-source")).toBeUndefined();
   });
 
   test("an errand (no board row) opens its recorded turns in the conversation modal, not a dead page", async () => {
@@ -266,13 +292,12 @@ describe("the Tasks page", () => {
       id: 4, title: "Check the deploy", kind: "deploy", status: "in_progress", shown: "in progress",
       agents: [{ workstreamId: 12, repo: "@errand", branch: "t4", archived: false, linkedAt: NOW, linkedBy: "agent" }],
     })];
-    await open("/");
-    await waitFor(() => rows().length === 1);
-    const link = one("task-agent", rows()[0]!)!;
+    await open("/tasks/4");
+    const link = await waitFor(() => one("task-agent", one("task-agent-list") ?? document.body));
     expect(link.dataset.chat).toBe("@errand/t4");
     expect(link.textContent).toContain("errand t4");
     await click(link);
-    expect(location.pathname).toBe("/"); // no navigation: neither the task nor an agent page
+    expect(location.pathname).toBe("/tasks/4"); // no navigation: the agent has no page
     const dialog = await waitFor(() => document.querySelector<HTMLDialogElement>("dialog[open]"));
     expect(dialog.textContent).toContain("errand t4");
     // ✕ closes the modal: no open <dialog> is left behind for the next test file.
@@ -307,7 +332,7 @@ describe("a task's page", () => {
     expect((one("task-done-confirm") as HTMLButtonElement).disabled).toBe(false);
     await click(one("task-done-confirm")!);
     expect(apiFake.taskCalls).toContainEqual(["update", { id: 2, status: "done", noPr: true }]);
-    await waitFor(() => one("task-state")?.textContent === "done");
+    await waitFor(() => one("task-state")?.textContent === "Done");
     expect(one("task-reopen")).toBeDefined();
   });
 
@@ -344,6 +369,23 @@ describe("a task's page", () => {
     await click(one("task-note-save")!);
     expect(apiFake.taskCalls).toContainEqual(["update", { id: 1, note: "Fixed on Safari." }]);
     await waitFor(() => one("task-note")?.textContent?.includes("Fixed on Safari."));
+  });
+
+  test("a task with a PR shows its diff: the first PR opens with the page in the agent page's Files changed view", async () => {
+    seed();
+    apiFake.diffText = DIFF;
+    await open("/tasks/1");
+    const changes = await waitFor(() => one("task-changes"));
+    expect(changes.dataset.pr).toBe("r#8");
+    expect(changes.textContent).toContain("Changes in #8");
+    const file = await waitFor(() => one("diff-file", changes));
+    expect(file.dataset.path).toBe("web/src/a.ts");
+    expect(one("diff-toolbar", changes)!.textContent).toContain("+2");
+    expect(one("task-diff-stat", changes)).toBeUndefined(); // the toolbar says the size: never twice
+    // Hide diff folds it back to the heading, which then says the size.
+    await click(one("task-diff-toggle", changes)!);
+    expect(one("diff-file", changes)).toBeUndefined();
+    expect(one("task-diff-stat", changes)!.textContent).toContain("+2−1");
   });
 
   test("an unknown task says so", async () => {

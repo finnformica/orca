@@ -1,10 +1,10 @@
 // The Tasks page's rules (docs/design/task-first.md, phase 2), pure so a test drives them without a
 // DOM: the view in the URL, the filter, the order, the facets and where each linked agent's chat is.
 // The shown state itself is shared/tasks.ts `taskShownState`; the server computes it.
-import { TASK_KINDS, taskRef, type TaskAgentLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
+import { TASK_KINDS, taskRef, type TaskAgentLink, type TaskPrLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { AGENTS_REPO, agentOfBranch } from "../../../shared/integrations";
 import { ERRAND_REPO } from "../../../shared/errands";
-import { detailPath } from "../workstream";
+import { detailPath, type RowTone } from "../workstream";
 
 /** Every shown state, in the order the page lists them (work in hand first, finished last). */
 export const SHOWN_STATES: TaskShownState[] = ["in progress", "awaiting delivery", "checking delivery", "pending", "closed without delivery", "done"];
@@ -128,6 +128,35 @@ export function prsBesideAgents<P extends { repo: string; number: number }>(t: {
     return r?.prNumber ? [`${r.repo}#${r.prNumber}`] : [];
   }));
   return t.prs.filter((p) => !drawn.has(`${p.repo}#${p.number}`));
+}
+
+/** The live states of a task's workers, most urgent first: an error, then a question, then a run. */
+const TONE_ORDER: RowTone[] = ["failed", "attention", "running", "ready", "neutral"];
+
+/** The ONE status a task shows (Finn: an "in progress" chip beside the worker's own "Running" said the
+ *  same thing twice). An in-progress task with a live worker on the board takes that worker's state,
+ *  the most urgent of several; an idle worker (neutral) leaves "in progress". Every other shown state
+ *  (pending, awaiting delivery, done, …) says more than the worker, so it stays. `tone` is set only
+ *  when a worker decides the status. */
+export function taskStatus(t: Pick<TaskView, "shown">, tones: RowTone[]): { label: string; tone?: RowTone } {
+  const tone = t.shown === "in progress" ? TONE_ORDER.find((x) => x !== "neutral" && tones.includes(x)) : undefined;
+  return tone ? { label: LIVE_LABEL[tone], tone } : { label: t.shown[0]!.toUpperCase() + t.shown.slice(1) };
+}
+// The Agents list's words (AgentParts.tsx TONE_LABEL), so a worker's state reads the same in both views.
+const LIVE_LABEL: Record<RowTone, string> = { running: "Running", failed: "Error", attention: "Needs you", ready: "Ready", neutral: "Idle" };
+
+/** Every PR a task draws: its linked PRs, then the PR of a live worker's branch that the task has
+ *  not listed yet (the board can know a PR before the task's read does). One entry per PR. */
+export function taskPrs(t: { agents: Pick<TaskAgentLink, "repo" | "branch">[]; prs: TaskPrLink[] }, rows: { repo: string; branch: string; prNumber?: number; prUrl?: string; title?: string; lane?: string }[]): TaskPrLink[] {
+  const out = [...t.prs];
+  const seen = new Set(out.map((p) => `${p.repo}#${p.number}`));
+  for (const a of t.agents) {
+    const r = agentRow(a, rows);
+    if (!r?.prNumber || seen.has(`${r.repo}#${r.prNumber}`)) continue;
+    seen.add(`${r.repo}#${r.prNumber}`);
+    out.push({ repo: r.repo, number: r.prNumber, url: r.prUrl, title: r.title, branch: r.branch, state: r.lane === "DONE" ? "MERGED" : "OPEN", via: "branch" });
+  }
+  return out;
 }
 
 /** The detail page of a task. */
