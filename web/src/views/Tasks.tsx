@@ -69,7 +69,6 @@ export function TasksPage() {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-heading text-2xl font-semibold tracking-tight">Tasks</h1>
-          <p className="text-muted-foreground mt-1 text-sm">The work you asked for, with the agents on it and the PRs that deliver it.</p>
         </div>
         {/* The ONE task entry: the Ask box, a plain composer with attachments. The orchestrator makes the
             task from the message and picks its repo, kind and owner, or asks. */}
