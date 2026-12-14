@@ -160,13 +160,18 @@ function TaskRow({ t }: { t: TaskView }) {
       <div className="flex min-w-0 items-center gap-2">
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{taskRef(t.id)}</span>
         <span className="min-w-0 truncate text-[13px] font-medium" data-slot="task-title">{t.title}</span>
-        {t.repo && <RepoBadge repo={t.repo} />}
-        <span className="ml-auto shrink-0"><TaskStatus t={t} /></span>
+        {/* A phone keeps the title: the repo is on the task's page and in the Repo filter. */}
+        {t.repo && <span className="shrink-0 max-md:hidden"><RepoBadge repo={t.repo} /></span>}
+        <span className="ml-auto flex shrink-0 items-center gap-3">
+          <span className="text-muted-foreground text-xs max-md:hidden">updated {ago(t.updatedAt)}</span>
+          <TaskStatus t={t} />
+        </span>
       </div>
-      <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-        {prs.length > 0 && <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-slot="task-prs">{prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}</span>}
-        <span className="ml-auto">updated {ago(t.updatedAt)}</span>
-      </div>
+      {prs.length > 0 && (
+        <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" data-slot="task-prs">
+          {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
+        </div>
+      )}
       {live.some(({ row }) => agentReportLine(row)) && (
         <div className="flex min-w-0 flex-col gap-1" data-slot="task-agent-lines">
           {live.map(({ a, row }) => <ReportLine key={a.workstreamId} row={row} className="text-xs" />)}
