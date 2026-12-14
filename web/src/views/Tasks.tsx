@@ -12,7 +12,7 @@
 // the agent page's own Files changed view (FilesChanged.tsx), on the same query cache entry.
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { getDefaultStore } from "jotai";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, GitPullRequest, ListTodo, Loader2, MessageSquare, Plus, Quote, X } from "lucide-react";
 import { api } from "../api";
 import { useWorkstreams, type Row } from "../store";
@@ -24,7 +24,7 @@ import { agentSide, sideLabel } from "../../../shared/rooms";
 import { AGENTS_REPO } from "../../../shared/integrations";
 import {
   EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prStateLabel,
-  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type AgentReport, type TaskQuery,
+  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery,
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
@@ -439,21 +439,23 @@ export function TaskPage({ id }: { id: number }) {
 
 /** The outcome summary (`taskSummary`): What / Why / How in three short lines, with the task's PRs on
  *  the How line, and Show full report for every source. Each worker's and errand's report is its
- *  newest turns (`/api/turns`, one short page), so a reaped worker with no board row still counts.
- *  A named agent's chat is not about this task alone: it is left out. */
+ *  newest turns (`/api/tasks/<id>/reports`, by workstream id), so a reaped, archived worker counts. */
 function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   const rows = useWorkstreams();
   const [open, setOpen] = useState(false);
   const agents = t.agents.filter((a) => a.repo !== AGENTS_REPO);
-  const reads = useQueries({
-    queries: agents.map((a) => ({
-      // A run that starts or ends changes the board row, and so the key: the report is read again.
-      queryKey: ["task-agent-report", a.repo, a.branch, agentRow(a, rows)?.agentStatus ?? ""],
-      queryFn: () => api.turnPage(a.repo, a.branch, { limit: 5, steps: 1 }).then((p) => newestReport(agentLabel(a, rows), p.turns) ?? null),
-      staleTime: 30_000,
-    })),
+  // A run that starts or ends changes a board row, and so the key: the reports are read again.
+  const live = agents.map((a) => agentRow(a, rows)?.agentStatus ?? "").join(",");
+  const read = useQuery({
+    queryKey: ["task-reports", t.id, t.updatedAt, agents.length, live],
+    queryFn: () => api.taskReports(t.id).then((r) => r.reports), enabled: agents.length > 0, staleTime: 30_000,
+    placeholderData: (prev) => prev,
   }, queryClient);
-  const reports = reads.flatMap((r) => (r.data ? [r.data as AgentReport] : []));
+  const reports = (read.data ?? []).flatMap((r) => {
+    const a = agents.find((x) => x.workstreamId === r.workstreamId);
+    const rep = a && newestReport(agentLabel(a, rows), r.turns);
+    return rep ? [rep] : [];
+  });
   const running = agents.some((a) => agentRow(a, rows)?.agentStatus === "running");
   const sum = taskSummary(t, reports, running);
   if (!sum) return null;

@@ -17,6 +17,7 @@ import {
   branchPrCounts, doneRefusal, parseAgentRef, parsePrRef, parseTaskId, parseTaskStatus, taskIds, taskProblems, taskShownState,
 } from "../shared/tasks";
 import { ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO } from "../web/src/workstream";
+import { parseAgentOutcome } from "../shared/agent";
 import { freshSchema, type TestDb } from "./pg";
 
 const cfg = { repos: [{ name: "r", repoPath: "/nope", worktreeRoot: "/nope", baseBranch: "main", previewServices: [] }] } as unknown as OrcaConfig;
@@ -229,6 +230,19 @@ describe("store, backfill, verbs and routes", () => {
     expect((await call("GET", "/api/tasks?status=done")).body.tasks.length).toBe(0);
     expect((await call("GET", "/api/tasks?kind=art")).status).toBe(400);
     expect((await call("GET", "/api/tasks/agent?repo=r&branch=ship-cache")).body.tasks.map((t: { id: number }) => t.id)).toEqual([1]);
+
+    // /reports: each linked worker's newest turns by workstream id, so an archived worker answers.
+    // No prompt and no steps; a named agent is left out.
+    const report = "## Outcome\nWhat: no cache.\nWhy: never built.\nHow: added one.";
+    await db.startTurn({ repo: "r", branch: "ship-cache", runId: "run-rep-1", provider: "claude", prompt: "secret prompt", startedAt: 1 });
+    await db.finishTurn("run-rep-1", { status: "done", response: report, structured: parseAgentOutcome(report), finishedAt: 2 });
+    await db.archive("r", "ship-cache");
+    await call("POST", "/api/tasks/1/link", { agents: ["chief"] });
+    const reports = (await call("GET", "/api/tasks/t1/reports")).body.reports;
+    expect(reports.map((r: { branch: string }) => r.branch)).toEqual(["ship-cache"]);
+    expect(reports[0].turns).toEqual([{ startedAt: 1, finishedAt: 2, response: report, structured: expect.objectContaining({ summary: { what: "no cache.", why: "never built.", how: "added one." } }) }]);
+    expect((await call("GET", "/api/tasks/99/reports")).status).toBe(404);
+    expect((await call("POST", "/api/tasks/1/reports")).status).toBe(405);
   });
 
   test("T4: linkPrToTasks links a new PR to the workstream's task, and the link survives archiving", async () => {

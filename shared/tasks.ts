@@ -2,6 +2,7 @@
 // the API, the shown state a task gets from its PRs, the done rule and the text the verbs print. The
 // store is server/tasks.ts; the tables are server/db.ts step 20261213-task.
 import { sourceText, type TaskSource } from "./taskSource";
+import type { AgentTurn } from "./agent";
 
 export const TASK_KINDS = ["code", "research", "review", "deploy", "ops"] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
@@ -14,6 +15,11 @@ export type TaskShownState = "pending" | "in progress" | "awaiting delivery" | "
 
 /** One agent session linked to a task: a worker's branch, a named agent's row under `@orca`, or an
  *  errand under `@errand` (shared/errands.ts). `chat` is its conversation (`taskAgentChat`). */
+/** One linked agent's newest turns (GET /api/tasks/<id>/reports): the task page's outcome summary. */
+export type TaskAgentTurns = {
+  workstreamId: number; repo: string; branch: string;
+  turns: Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured">[];
+};
 export type TaskAgentLink = { workstreamId: number; repo: string; branch: string; archived: boolean; linkedAt: number; linkedBy: string; chat?: string };
 
 /** The API path of an agent session's conversation: the same `/api/turns` every chat reads. */

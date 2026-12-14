@@ -11,7 +11,7 @@ import type { ActivityRow as MemoryActivityRow, LinkedMemory } from "../../serve
 import type { ScheduledWake } from "../../server/scheduledWake";
 import type { CoreSelection, Memory, MemoryRevision, ReflectionPass } from "../../shared/memory";
 import type { AgentDef, AgentTools } from "../../shared/agents";
-import type { TaskKind, TaskView } from "../../shared/tasks";
+import type { TaskAgentTurns, TaskKind, TaskView } from "../../shared/tasks";
 import { rememberAgentNames } from "../../shared/rooms";
 import type { AgentOutcome, AgentProvider, AgentStep, AgentTurn, TurnCheck } from "../../shared/agent";
 import type { Notification } from "../../shared/notifications";
@@ -223,6 +223,8 @@ export const api = {
     return [...open!.tasks, ...done!.tasks.filter((d) => !open!.tasks.some((t) => t.id === d.id))];
   },
   task: (id: number): Promise<{ task: TaskView }> => get(`/api/tasks/${id}`).then(res),
+  /** Each linked worker's and errand's newest turns (archived ones too), for the outcome summary. */
+  taskReports: (id: number): Promise<{ reports: TaskAgentTurns[] }> => get(`/api/tasks/${id}/reports`).then(res),
   createTask: (body: { title: string; text?: string; kind?: TaskKind; repo?: string }): Promise<{ task: TaskView }> => post("/api/tasks", body),
   updateTask: (id: number, body: { status?: "pending" | "in_progress" | "done"; note?: string; report?: string; noPr?: boolean; title?: string; text?: string; kind?: TaskKind; repo?: string | null }): Promise<{ task: TaskView }> =>
     post(`/api/tasks/${id}`, body),
@@ -301,8 +303,8 @@ export const api = {
   /** One page of a conversation: the newest `limit` turns, or the `limit` before the `before` cursor
    *  a previous page returned (`older`, null at the conversation's first turn). The chat opens on the
    *  tail and walks back as you scroll up, instead of loading hundreds of turns to show the last few. */
-  turnPage: (repo: string, branch: string, opts: { limit: number; before?: string; steps?: number }): Promise<TurnPage> =>
-    get(`/api/turns${q(repo, `&branch=${encodeURIComponent(branch)}&limit=${opts.limit}${opts.before ? `&before=${encodeURIComponent(opts.before)}` : ""}${opts.steps ? `&steps=${opts.steps}` : ""}`)}`)
+  turnPage: (repo: string, branch: string, opts: { limit: number; before?: string }): Promise<TurnPage> =>
+    get(`/api/turns${q(repo, `&branch=${encodeURIComponent(branch)}&limit=${opts.limit}${opts.before ? `&before=${encodeURIComponent(opts.before)}` : ""}`)}`)
       .then(res).then((body) => asTurnPage<AgentTurn>(body)), // a pre-paging bridge answers with the whole array
   /** URL for the tab's ONE live feed (every chat's steps and turn events, multiplexed — see
    *  lib/events.ts). A URL, not a fetch, because EventSource opens it itself and reconnects on its own. */
