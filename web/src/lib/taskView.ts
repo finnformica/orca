@@ -4,6 +4,7 @@
 import { TASK_KINDS, taskRef, type TaskAgentLink, type TaskPrLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { AGENTS_REPO, agentOfBranch } from "../../../shared/integrations";
 import { ERRAND_REPO } from "../../../shared/errands";
+import { outcomeSummary, parseAgentOutcome, type AgentOutcome, type AgentTurn } from "../../../shared/agent";
 import { detailPath, type RowTone } from "../workstream";
 
 /** Every shown state, in the order the page lists them (work in hand first, finished last). */
@@ -155,6 +156,62 @@ export function taskPrs(t: { agents: Pick<TaskAgentLink, "repo" | "branch">[]; p
     if (!r?.prNumber || seen.has(`${r.repo}#${r.prNumber}`)) continue;
     seen.add(`${r.repo}#${r.prNumber}`);
     out.push({ repo: r.repo, number: r.prNumber, url: r.prUrl, title: r.title, branch: r.branch, state: r.lane === "DONE" ? "MERGED" : "OPEN", via: "branch" });
+  }
+  return out;
+}
+
+/** One agent's last report, for the task's summary: its label and newest turn (`newestReport`). */
+export type AgentReport = { label: string; at: number; running: boolean; outcome?: AgentOutcome; response?: string };
+
+/** An agent's newest turn as a report: `running` while that turn has not finished, and the report of
+ *  the newest FINISHED turn with text (a running follow-up keeps the last answer). undefined with none. */
+export function newestReport(label: string, turns: Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured">[]): AgentReport | undefined {
+  const running = !!turns.length && !turns[turns.length - 1]!.finishedAt;
+  const done = turns.slice().reverse().find((t) => t.finishedAt && (t.structured?.outcome || t.response?.trim()));
+  if (!done) return running ? { label, at: 0, running } : undefined;
+  return { label, at: done.finishedAt!, running, outcome: done.structured, response: done.response };
+}
+
+/** The outcome summary at the top of a task's page: WHAT the issue was, WHY it happened and HOW it
+ *  was resolved — the `What:` / `Why:` / `How:` lines of the task's report, else of the newest
+ *  worker report that has them (OUTCOME_CONTRACT). A report from before those lines gives `lines`
+ *  instead: its first three readable lines. `full` is every source as markdown, for Show full
+ *  report. Shown when the task is finished or awaits delivery, or no agent of it runs. */
+export type TaskSummary = { what?: string; why?: string; how?: string; lines: string[]; full: { label: string; body: string }[] };
+const FINISHED_STATES: TaskShownState[] = ["done", "awaiting delivery", "checking delivery", "closed without delivery"];
+
+export function taskSummary(t: Pick<TaskView, "shown" | "report">, reports: AgentReport[], running: boolean): TaskSummary | undefined {
+  if (!FINISHED_STATES.includes(t.shown) && (running || reports.some((r) => r.running))) return undefined;
+  const sources: { label: string; outcome?: AgentOutcome; text: string }[] = [];
+  if (t.report?.trim()) sources.push({ label: "Task report", outcome: parseAgentOutcome(t.report), text: t.report.trim() });
+  for (const r of reports.filter((r) => r.outcome?.outcome || r.response?.trim()).sort((a, b) => b.at - a.at)) {
+    sources.push({ label: r.label, outcome: r.outcome, text: r.outcome ? reportMarkdown(r.outcome) : r.response!.trim() });
+  }
+  if (!sources.length) return undefined;
+  const full = sources.map(({ label, text }) => ({ label, body: text }));
+  for (const s of sources) {
+    const sum = s.outcome?.summary ?? outcomeSummary(s.outcome?.outcome ?? s.text);
+    if (sum) return { ...sum, lines: [], full };
+  }
+  return { lines: readableLines(sources[0]!.outcome?.outcome || sources[0]!.text, 3), full };
+}
+
+/** A worker's report as markdown: the outcome, then its Decisions and Remaining. */
+function reportMarkdown(o: AgentOutcome): string {
+  const list = (title: string, items: string[]) => (items.length ? [`**${title}**`, ...items.map((v) => `- ${v}`)].join("\n") : "");
+  return [o.outcome, list("Decisions", o.decisions), list("Remaining", o.remaining)].filter(Boolean).join("\n\n");
+}
+
+/** The first `n` lines of markdown with text, without heading, bullet, quote or emphasis marks. */
+export function readableLines(md: string, n: number): string[] {
+  const out: string[] = [];
+  let fence = false;
+  for (const raw of md.split(/\r?\n/)) {
+    if (/^\s*(`{3,}|~{3,})/.test(raw)) { fence = !fence; continue; }
+    if (fence) continue;
+    const line = raw.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "").replace(/\*\*|__|`/g, "").trim();
+    if (line) out.push(line);
+    if (out.length === n) break;
   }
   return out;
 }

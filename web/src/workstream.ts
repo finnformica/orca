@@ -5291,11 +5291,13 @@ export function listContinuation(value: string, start: number, end: number): { t
  *  bridge has no live run, the transcript stays). Undefined while nothing finished. The first
  *  readable line only (`firstLine`), so markdown never leaks into a row. */
 export function agentReportLine(row: {
-  agentStatus?: string; agentError?: string; agentOutcome?: { outcome: string }; agentResult?: string;
-  transcript?: { finishedAt?: number; response?: string; structured?: { outcome: string } }[];
+  agentStatus?: string; agentError?: string; agentOutcome?: { outcome: string; summary?: { how?: string } }; agentResult?: string;
+  transcript?: { finishedAt?: number; response?: string; structured?: { outcome: string; summary?: { how?: string } } }[];
 }, max = 140): { text: string; error: boolean } | undefined {
   if (row.agentStatus === "error" && row.agentError?.trim()) return { text: firstLine(row.agentError, max), error: true };
   const turn = row.transcript?.slice().reverse().find((t) => t.finishedAt);
-  const text = firstLine(row.agentOutcome?.outcome || row.agentResult || turn?.structured?.outcome || turn?.response || "", max);
+  // A report that opens with What / Why / How (OUTCOME_CONTRACT) says what changed on its How line.
+  const said = (o?: { outcome: string; summary?: { how?: string } }) => o?.summary?.how || o?.outcome;
+  const text = firstLine(said(row.agentOutcome) || row.agentResult || said(turn?.structured) || turn?.response || "", max);
   return text ? { text, error: false } : undefined;
 }

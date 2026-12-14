@@ -301,8 +301,8 @@ export const api = {
   /** One page of a conversation: the newest `limit` turns, or the `limit` before the `before` cursor
    *  a previous page returned (`older`, null at the conversation's first turn). The chat opens on the
    *  tail and walks back as you scroll up, instead of loading hundreds of turns to show the last few. */
-  turnPage: (repo: string, branch: string, opts: { limit: number; before?: string }): Promise<TurnPage> =>
-    get(`/api/turns${q(repo, `&branch=${encodeURIComponent(branch)}&limit=${opts.limit}${opts.before ? `&before=${encodeURIComponent(opts.before)}` : ""}`)}`)
+  turnPage: (repo: string, branch: string, opts: { limit: number; before?: string; steps?: number }): Promise<TurnPage> =>
+    get(`/api/turns${q(repo, `&branch=${encodeURIComponent(branch)}&limit=${opts.limit}${opts.before ? `&before=${encodeURIComponent(opts.before)}` : ""}${opts.steps ? `&steps=${opts.steps}` : ""}`)}`)
       .then(res).then((body) => asTurnPage<AgentTurn>(body)), // a pre-paging bridge answers with the whole array
   /** URL for the tab's ONE live feed (every chat's steps and turn events, multiplexed — see
    *  lib/events.ts). A URL, not a fetch, because EventSource opens it itself and reconnects on its own. */
