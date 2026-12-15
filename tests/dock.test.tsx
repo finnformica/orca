@@ -1,6 +1,6 @@
 // The desktop's docked right column (lib/dock.ts, components/SidePanel.tsx, components/Shell.tsx):
 // the orchestrator's panel is a column of the shell, not an overlay. Opened, the shell reserves its
-// width (`data-slot="dock"`) so the page reflows beside it; the top-bar button and O toggle it; on a
+// width (`data-slot="dock"`) so the page reflows beside it; the O key toggles it; on a
 // narrow desktop the nav gives way to its icon rail so the page keeps DOCK_PAGE_MIN_W — without
 // changing the collapse you saved. The whole App, in a real DOM, against the fake api.
 import { afterEach, beforeAll, expect, test } from "bun:test";
@@ -53,8 +53,9 @@ afterEach(async () => {
 const $ = <T extends Element = HTMLElement>(sel: string) => container!.querySelector<T>(sel);
 const dock = () => $('[data-slot="dock"]')!;
 const sidebar = () => $('[data-slot="sidebar"]')!;
-const askButton = () => $<HTMLButtonElement>('button[data-slot="ask-orchestrator"]')!;
 const click = async (el: Element) => { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); await flush(); }); };
+// The dock is now opened and closed only by the O key (the header button is gone).
+const pressO = () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true })); };
 /** The dock's width transition, as the browser reports it: transitionrun, then transitionend. */
 const transition = (type: "transitionrun" | "transitionend") => {
   const e = new Event(type, { bubbles: true });
@@ -73,7 +74,7 @@ test("navRail: your choice, else the rail only while the dock leaves the page un
   expect(navRail(false, 1280, 460, true)).toBe(false); // …unless you expanded it again
 });
 
-test("open, the panel is a docked column: the page reflows, the button and O toggle it", async () => {
+test("open, the panel is a docked column: the page reflows, the O key toggles it", async () => {
   await mount(1440);
   expect(dock().style.width).toBe("0px"); // closed: the column takes no room
   // The page column scrolls on its own on a desktop (no page scrollbar outside the dock); its frame is
@@ -99,7 +100,7 @@ test("open, the panel is a docked column: the page reflows, the button and O tog
   expect(dock().className).toContain("ease-out");
   expect(parseFloat(dock().style.minWidth)).toBe(0); // closed: no floor, so the width really reaches 0
   expect(page.some((c) => c.startsWith("max-md:") && c.includes("overflow"))).toBe(false);
-  await click(askButton());
+  await key("o");
   const panel = $('[data-slot="orchestrator-panel"]')!;
   expect(panel.dataset.state).toBe("open");
   expect(panel.hasAttribute("data-docked")).toBe(true);
@@ -116,24 +117,18 @@ test("open, the panel is a docked column: the page reflows, the button and O tog
   expect(dock().style.width).toBe("460px"); // the page's row reserves the panel's width
   expect(["0", "0px"]).toContain(dock().style.marginInlineStart);
   expect(dock().hasAttribute("data-painted")).toBe(true); // its own raised card
-  expect(askButton().getAttribute("aria-expanded")).toBe("true");
   expect($('[data-slot="quick-ask"]')!.parentElement!.dataset.slot).toBe("shell-card"); // the pill centres on the page card
   expect(sidebar().dataset.collapsed).toBe("false"); // 1440: the full nav still fits
-  await click(askButton()); // the same button closes it
+  await key("o"); // the same key closes it
   expect(panel.dataset.state).toBe("closed");
   expect(dock().style.width).toBe("0px");
   expect($('[data-slot="orchestrator-resize"]')).toBeNull(); // nothing to grab in the gap while it closes
-  await key("o"); // O opens…
-  expect(panel.dataset.state).toBe("open");
-  (document.activeElement as HTMLElement | null)?.blur(); // the composer took focus; O in a field is a letter
-  await key("o"); // …and closes
-  expect(panel.dataset.state).toBe("closed");
 });
 
 test("a narrow desktop: the open dock turns the nav into its rail, your saved choice untouched", async () => {
   await mount(1280);
   expect(sidebar().dataset.collapsed).toBe("false");
-  await click(askButton());
+  await key("o");
   expect(sidebar().dataset.collapsed).toBe("true"); // the rail, so the page keeps its room
   expect(sidebar().className).toContain("md:w-14");
   expect(getDefaultStore().get(sidebarCollapsedAtom)).toBe(false); // not saved as collapsed
@@ -143,16 +138,16 @@ test("a narrow desktop: the open dock turns the nav into its rail, your saved ch
   await click($('button[aria-label="Collapse sidebar"]')!); // and back to the rail
   expect(sidebar().dataset.collapsed).toBe("true");
   expect(getDefaultStore().get(sidebarCollapsedAtom)).toBe(false);
-  await click(askButton()); // closed: the nav is as you left it
+  await key("o"); // closed: the nav is as you left it
   expect(sidebar().dataset.collapsed).toBe("false");
   await setViewport(1440); // wide again with the panel open: the full nav
-  await click(askButton());
+  await key("o");
   expect(sidebar().dataset.collapsed).toBe("false");
 });
 
 test("the edge resizes from the keyboard too: ← widens, → narrows, and the dock follows", async () => {
   await mount(1440);
-  await click(askButton());
+  await key("o");
   const edge = $('[data-slot="orchestrator-resize"]')!;
   expect(edge.tabIndex).toBe(0);
   const press = async (k: string) => { await act(async () => { edge.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })); await flush(); }); };
@@ -169,7 +164,7 @@ test("the edge resizes from the keyboard too: ← widens, → narrows, and the d
 
 test("a resize is not a slide: an arrow key or a drag moves the dock with no width transition and never holds the page frame", async () => {
   await mount(1440);
-  await click(askButton());
+  await key("o");
   await slide(); // the open slide is over
   const frame = $('[data-slot="page-frame"]')!;
   const edge = $('[data-slot="orchestrator-resize"]')!;
@@ -226,7 +221,7 @@ test("the pill's strip is placed by the page card: no transition or offset of it
     expect(s.getAttribute("style")).toBeNull();
   };
   placedByCard();
-  await click(askButton()); // an open: the dock's width changes, the card shrinks, the strip with it
+  await key("o"); // an open: the dock's width changes, the card shrinks, the strip with it
   transition("transitionrun");
   placedByCard();
   await act(async () => { transition("transitionend"); await flush(); });
@@ -244,7 +239,7 @@ test("the pill's strip is placed by the page card: no transition or offset of it
   act(() => { edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
   expect(dock().style.width).toBe(`${500 + RESIZE_STEP}px`);
   placedByCard();
-  await click(askButton()); // a close
+  await key("o"); // a close
   placedByCard();
   expect(document.documentElement.style.getPropertyValue("--dock-w")).toBe(""); // no second source of truth
 });
@@ -268,7 +263,7 @@ test("the motion flag: work that measures the page waits while the dock or the n
 
 test("opening: the panel shows in the commit that opens it at dock width 0, and the width opens on the next frame", async () => {
   await mount(1440);
-  act(() => { askButton().dispatchEvent(new MouseEvent("click", { bubbles: true })); }); // the commit, before any frame
+  act(() => { pressO(); }); // the commit, before any frame
   const panel = $('[data-slot="orchestrator-panel"]')!;
   expect(panel.dataset.state).toBe("open");
   expect(panel.className).not.toMatch(/invisible|visibility/); // it can take focus now
@@ -306,7 +301,7 @@ test("the page frame follows the card edge through an open and a close: nothing 
     set(v: string) { writes.push(v); d.set!.call(this, v); } });
   try {
     for (let i = 0; i < 2; i++) { // open, then close
-      await click(askButton());
+      await key("o");
       transition("transitionrun");
       expect(frame.style.width).toBe(""); // mid-slide: the frame is the column's width, which the card's edge sets
       await act(async () => { await new Promise((r) => setTimeout(r, SLIDE_MS + 60)); });
@@ -334,33 +329,33 @@ test("open and close change NO class on the chat's ancestors (a class change the
   // Measured: Tailwind Typography's `:not(:where([class~=not-prose] *))` makes any class change on an
   // ancestor of the chat restyle all of it — ~4000 elements, 100–150ms each at 4× CPU.
   await mount(1440);
-  await click(askButton());
+  await key("o");
   const panel = $('[data-slot="orchestrator-panel"]')!;
   const classes = () => [dock().className, panel.className];
   const open = classes();
-  await click(askButton());
+  await key("o");
   expect(classes()).toEqual(open); // closing
   await act(async () => { await new Promise((r) => setTimeout(r, SLIDE_MS + 200)); });
   expect(classes()).toEqual(open); // closed and idle
   expect(dock().hasAttribute("data-painted")).toBe(false); // the card's surface went with it, by attribute
-  await click(askButton());
+  await key("o");
   expect(classes()).toEqual(open); // open again
 });
 
-test("a close moves the dock's width in the click's own commit: no frame, no effect round trip", async () => {
+test("a close moves the dock's width in the key's own commit: no frame, no effect round trip", async () => {
   await mount(1440);
-  await click(askButton());
+  await key("o");
   expect(dock().style.width).toBe("460px");
-  act(() => { askButton().dispatchEvent(new MouseEvent("click", { bubbles: true })); }); // the commit, before any frame
+  act(() => { pressO(); }); // the commit, before any frame
   expect(dock().style.width).toBe("0px");
 });
 
 test("a closed, idle panel keeps focus out (no inert: that restyles the chat), and keeps its draft", async () => {
   await mount(1440);
-  await click(askButton());
+  await key("o");
   const panel = $('[data-slot="orchestrator-panel"]')!;
   const box = panel.querySelector("textarea")!;
-  await click(askButton());
+  await key("o");
   await act(async () => { await new Promise((r) => setTimeout(r, SLIDE_MS + 200)); });
   expect(panel.hasAttribute("data-idle")).toBe(true);
   expect(panel.hasAttribute("inert")).toBe(false);

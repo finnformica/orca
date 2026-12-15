@@ -1,8 +1,10 @@
-// The orchestrator's entry points in the UI: "Ask the orchestrator" in the top bar (a button), the O
-// key and the palette open a RIGHT-HAND SIDE PANEL docked as a column beside the page — the same ChatPanel a
+// The orchestrator's entry points in the UI: the O key, the palette and the quick-ask pill's "Open
+// chat" open a RIGHT-HAND SIDE PANEL docked as a column beside the page — the same ChatPanel a
 // card's terminal uses, in its chat styling, over the orchestrator's own turns, with the composer
 // sending to its route (never the branch follow-up launch). Resizable from its left edge (width
 // remembered), Esc / ✕ to close, focus returned to the opener. Rendered into a real DOM against the fake api.
+// Every entry point opens through the ONE function, `openOrchestrator` — this file drives that
+// function from a plain test button rather than any one of its real callers.
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -10,7 +12,8 @@ import { apiFake } from "./apiFake";
 import * as store from "@/store";
 import { getDefaultStore } from "jotai";
 import { resetEventsForTests } from "@/lib/events";
-import { AskOrchestrator, ORCHESTRATOR_WINDOW_NAME, ORCHESTRATOR_WINDOW_URL, OrchestratorPage, OrchestratorPanel, OrchestratorWindow, isOrchestratorWindow } from "@/components/Terminal";
+import { ORCHESTRATOR_WINDOW_NAME, ORCHESTRATOR_WINDOW_URL, OrchestratorPage, OrchestratorPanel, OrchestratorWindow, isOrchestratorWindow } from "@/components/Terminal";
+import { openOrchestrator } from "@/lib/orchestratorOpen";
 import { Dock } from "@/components/Shell";
 import { SLIDE_MS } from "@/components/SidePanel";
 import { orchestratorActivityAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom } from "@/lib/atoms";
@@ -44,13 +47,14 @@ afterEach(async () => {
   getDefaultStore().set(orchestratorActivityAtom, { running: false, unread: false });
   resetEventsForTests(); // no stream, timer or subscription from this file (or an earlier one) outlives it
 });
-// The shell's dock is where a docked panel renders (a portal), so the entry carries one.
-const Entry = () => <><AskOrchestrator /><Dock /><OrchestratorPanel /></>;
+// The shell's dock is where a docked panel renders (a portal), so the entry carries one, plus a
+// plain test button standing in for whichever real entry point opened the panel.
+const Entry = () => <><button type="button" data-slot="test-opener" onClick={() => openOrchestrator()}>open</button><Dock /><OrchestratorPanel /></>;
 
 const panelEl = () => container!.querySelector<HTMLElement>('[data-slot="orchestrator-panel"]');
 /** The open panel, or null: it stays mounted (slid out) once it has been opened. */
 const panel = () => { const p = panelEl(); return p && p.dataset.state === "open" ? p : null; };
-const launcher = () => container!.querySelector<HTMLButtonElement>('button[data-slot="ask-orchestrator"]')!;
+const launcher = () => container!.querySelector<HTMLButtonElement>('button[data-slot="test-opener"]')!;
 const closeButton = (root: ParentNode = container!) => root.querySelector<HTMLButtonElement>('button[aria-label="Close Orca"]')!;
 const click = async (el: Element) => { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); await flush(); }); };
 const DAY = 86_400_000;
@@ -66,7 +70,7 @@ const pickAgent = async (name: string) => {
 };
 const afterSlide = () => act(async () => { await new Promise((r) => setTimeout(r, SLIDE_MS + 60)); await flush(); await flush(); });
 
-test("Ask the orchestrator opens its conversation in a side panel over the page, and the composer sends to it", async () => {
+test("opening the orchestrator shows its conversation in a side panel over the page, and the composer sends to it", async () => {
   const now = Date.now();
   apiFake.turnsData.set("@orca::orchestrator", [
     { id: "run-0", provider: "claude", instruction: "yesterday's ask", prompt: "p", response: "Done yesterday.", startedAt: now - DAY, finishedAt: now - DAY + 1 },
@@ -609,7 +613,7 @@ test("named agents: the header's agent menu lists each agent's pill and state do
   await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await flush(); await flush(); });
   expect(apiFake.orchestratorMessages).toEqual([{ text: "A then B", attachments: [], agent: "assistant" }]);
 
-  // Ask Orca (and O, and the quick-ask pill: every open path) opens the Chief of Staff again.
+  // O, the palette and the quick-ask pill — every open path — opens the Chief of Staff again.
   await click(closeButton());
   await click(launcher());
   expect(menuChosen()).toBe("chief");

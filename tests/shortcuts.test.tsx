@@ -1,8 +1,8 @@
-// Keyboard shortcuts, the ⌘K command palette and "Ask the orchestrator" (components/CommandPalette,
-// components/Terminal's AskOrchestrator, lib/shortcuts, lib/palette). The matcher and the ranking
-// are pure and tested as such; then the whole App is driven in a real DOM against the fake api:
-// keys open what they say — and never fire while you type in a field — the palette finds, ranks
-// (recent first) and runs, and the top bar's entry opens the orchestrator with your text in it.
+// Keyboard shortcuts and the ⌘K command palette (components/CommandPalette, lib/shortcuts,
+// lib/palette). The matcher and the ranking are pure and tested as such; then the whole App is
+// driven in a real DOM against the fake api: keys open what they say — and never fire while you
+// type in a field — the palette finds, ranks (recent first) and runs, and a query with no match
+// opens the orchestrator with your text in it.
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -147,7 +147,7 @@ describe("the Kbd keycap", () => {
     return { el, done: () => { act(() => r.unmount()); el.remove(); } };
   };
   test("K1: a fixed 20px-high, self-centred chip — it never stretches to its flex parent's height", async () => {
-    // A 32px row that stretches its children (the default), like the pill and the top-bar button.
+    // A 32px row that stretches its children (the default), like the quick-ask pill.
     const { el, done } = await render(<button style={{ display: "flex", height: 32 }}><span>Ask</span><Kbd>A</Kbd><KbdGroup><Kbd>⌘</Kbd><Kbd>K</Kbd></KbdGroup></button>);
     const kbd = el.querySelector('kbd[data-slot="kbd"]')!;
     const cls = kbd.className.split(/\s+/);
@@ -293,9 +293,6 @@ test("S1: C, O, ?, ⌘B and Esc work from the page — and never while typing in
   const toggleTip = openTip(q('button[aria-label="Collapse sidebar"]')!);
   expect(toggleTip.textContent).toContain("Collapse sidebar");
   expect(keycaps(toggleTip.querySelector('[data-shortcut="sidebar"]'))).toEqual(shortcutKeys("sidebar"));
-  // Ask the orchestrator has no native title or Tip — its own visible label and keycap are enough.
-  expect(q('[data-slot="ask-orchestrator"]')!.getAttribute("title")).toBeNull();
-  expect(q('[data-slot="ask-orchestrator"]')!.closest('[data-slot="tip"]')).toBeNull();
 });
 
 test("S2: ⌘K opens the palette even from a text field, and toggles it shut", async () => {
@@ -371,46 +368,32 @@ test("S4: typed text with no match goes to the orchestrator, prefilled in its co
   expect(apiFake.orchestratorMessages).toEqual([]); // prefilled, not sent
 });
 
-test("S5: the top bar of every page has an Ask-the-orchestrator BUTTON that opens the side panel, composer focused", async () => {
-  for (const path of ["/", "/agents", "/integrations", "/settings"]) {
-    await mount(path);
-    const entry = q<HTMLButtonElement>('header[data-slot="topbar"] button[data-slot="ask-orchestrator"]');
-    expect(entry).not.toBeNull();
-    expect(entry!.textContent).toContain("Ask Orca");
-    expect(keycaps(entry!.querySelector('[data-shortcut="orchestrator"]'))).toEqual(["O"]);
-    expect(q('header[data-slot="topbar"] input[aria-label="Ask Orca"]')).toBeNull(); // no text box in the chrome any more
-    act(() => root?.unmount()); container?.remove();
-  }
+test("S5: O opens the side panel, composer focused, and toggles it shut", async () => {
   localStorage.setItem("orca.chat.@orca::orchestrator", JSON.stringify({ text: "earlier draft", images: [] }));
   await mount("/agents");
-  const button = q<HTMLButtonElement>('button[data-slot="ask-orchestrator"]')!;
-  await act(async () => { button.click(); await flush(); await flush(); });
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true })); await flush(); await flush(); });
   expect(panel()).not.toBeNull();
-  expect(button.getAttribute("aria-expanded")).toBe("true");
   const box = panel()!.querySelector("textarea")!;
   // Compare focus by a label, not by element: a failed toBe on two DOM nodes prints both trees,
   // which took ~20 s and GBs of memory and made this test flaky instead of red.
   const focused = () => (document.activeElement === box ? "composer" : document.activeElement?.tagName);
   expect(focused()).toBe("composer");
   expect(box.value).toBe("earlier draft"); // the draft is where you left it
-  // The button is a toggle (#305): clicking it while open closes the docked panel, and the
-  // composer gives up focus.
-  await act(async () => { button.click(); await flush(); });
+  // O toggles: pressed again while open, it closes the docked panel, and the composer gives up focus.
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true })); await flush(); });
   expect(panel()).toBeNull();
-  expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(focused()).not.toBe("composer");
-  // Clicking it again opens it as you left it: focused, text intact.
-  await act(async () => { button.click(); await flush(); await flush(); });
+  // Pressed again it opens as you left it: focused, text intact.
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true })); await flush(); await flush(); });
   expect(panel()).not.toBeNull();
   expect(focused()).toBe("composer");
   expect(box.value).toBe("earlier draft");
 });
 
-test("S6: every control with a shortcut shows its keycap — the pill, the top bar, Find, Add New, the bell, the palette's rows and the profile menu", async () => {
+test("S6: every control with a shortcut shows its keycap — the pill, Find, Add New, the bell, the palette's rows and the profile menu", async () => {
   await mount("/");
   const hint = (root: Element | null, id: ShortcutId) => keycaps(root?.querySelector(`[data-shortcut="${id}"]`));
   expect(hint(q('[data-slot="quick-ask-pill"]'), "quickAsk")).toEqual(["A"]);
-  expect(hint(q('button[data-slot="ask-orchestrator"]'), "orchestrator")).toEqual(["O"]);
   expect(hint(find().closest("label"), "find")).toEqual(["F"]);
   expect(hint(q('button[data-slot="add-new"]'), "new")).toEqual(["C"]);
   // The bell is icon-only either way — its hint lives in the hover tooltip.
