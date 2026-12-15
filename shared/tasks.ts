@@ -18,7 +18,7 @@ export type TaskShownState = "pending" | "in progress" | "awaiting delivery" | "
 /** One linked agent's newest turns (GET /api/tasks/<id>/reports): the task page's outcome summary. */
 export type TaskAgentTurns = {
   workstreamId: number; repo: string; branch: string;
-  turns: Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured">[];
+  turns: Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured" | "instruction">[];
 };
 export type TaskAgentLink = { workstreamId: number; repo: string; branch: string; archived: boolean; linkedAt: number; linkedBy: string; chat?: string };
 

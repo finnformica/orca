@@ -15,7 +15,7 @@ import { App } from "@/App";
 import { navigate } from "@/lib/route";
 import { addNewOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { endTypeahead } from "@/lib/orchestratorOpen";
-import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prsBesideAgents, readableLines, taskFacets, taskFinished, taskPrs, taskQueryString, taskStatus, taskSummary, tasksByAgent } from "@/lib/taskView";
+import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, mainReport, maintenanceRun, newestReport, parseTaskQuery, prsBesideAgents, readableLines, taskFacets, taskFinished, taskPrs, taskQueryString, taskStatus, taskSummary, taskWhat, tasksByAgent } from "@/lib/taskView";
 import { OUTCOME_CONTRACT, outcomeSummary, parseAgentOutcome } from "../shared/agent";
 import { agentReportLine } from "@/workstream";
 import type { TaskView } from "../shared/tasks";
@@ -151,31 +151,69 @@ describe("tasks and agents, both ways (pure)", () => {
     expect(outcomeSummary("What happened is unclear.")).toBeUndefined(); // "What" with no colon is prose
   });
 
-  test("taskSummary: the task report first, else the newest worker report with the lines; an old report gives its first lines", () => {
+  test("taskSummary: the task report first, else the worker's main-change run; What falls back to the task", () => {
     const fixed = parseAgentOutcome("## Outcome\nWhat: CI red.\nWhy: a flaky test.\nHow: fixed the wait.\n## Decisions\n- Kept the timeout.\n## Remaining\n- None")!;
-    const done = { shown: "done" as const };
-    const sum = taskSummary(done, [{ label: "old", at: 1, running: false, response: "Earlier try." }, { label: "fix-ci", at: 2, running: false, outcome: fixed }], false)!;
-    expect(sum).toMatchObject({ what: "CI red.", why: "a flaky test.", how: "fixed the wait.", lines: [] });
+    const done = { shown: "done" as const, title: "Fix CI", text: "The build is red on main." };
+    const rep = (label: string, at: number, outcome?: typeof fixed, response?: string) =>
+      ({ label, at, running: false, outcome, response, main: { at, outcome, response, commits: true } });
+    const sum = taskSummary(done, [rep("old", 1, undefined, "Earlier try."), rep("fix-ci", 2, fixed)], false)!;
+    expect(sum).toMatchObject({ what: "CI red.", why: "a flaky test.", how: "fixed the wait." });
     expect(sum.full.map((f) => f.label)).toEqual(["fix-ci", "old"]); // newest first
     expect(sum.full[0]!.body).toContain("**Decisions**\n- Kept the timeout.");
-    // The task's own report wins when it has the lines.
-    expect(taskSummary({ ...done, report: "What: a.\nWhy: b.\nHow: c." }, [{ label: "w", at: 2, running: false, outcome: fixed }], false)).toMatchObject({ what: "a.", how: "c." });
-    // An old report: its first three readable lines, markdown marks off.
+    // The task's own report wins, line by line.
+    expect(taskSummary({ ...done, report: "What: a.\nHow: c." }, [rep("w", 2, fixed)], false)).toMatchObject({ what: "a.", why: "a flaky test.", how: "c." });
+    // An old report: What is the task, How its first two readable lines, markdown marks off.
     expect(taskSummary({ ...done, report: "## Done\n- **Moved** the job.\n```\ncode\n```\n> Checked it.\nMore." }, [], false))
-      .toMatchObject({ lines: ["Done", "Moved the job.", "Checked it."] });
+      .toMatchObject({ what: "Fix CI: The build is red on main.", why: undefined, how: "Done Moved the job." });
     // While a worker of an open task runs there is no summary; idle, there is. Nothing to read: none.
     const open = { shown: "in progress" as const };
-    expect(taskSummary(open, [{ label: "w", at: 2, running: false, outcome: fixed }], true)).toBeUndefined();
-    expect(taskSummary(open, [{ label: "w", at: 2, running: true, outcome: fixed }], false)).toBeUndefined();
-    expect(taskSummary(open, [{ label: "w", at: 2, running: false, outcome: fixed }], false)?.how).toBe("fixed the wait.");
-    expect(taskSummary({ shown: "awaiting delivery" }, [{ label: "w", at: 2, running: true, outcome: fixed }], false)?.what).toBe("CI red.");
+    expect(taskSummary(open, [rep("w", 2, fixed)], true)).toBeUndefined();
+    expect(taskSummary(open, [{ ...rep("w", 2, fixed), running: true }], false)).toBeUndefined();
+    expect(taskSummary(open, [rep("w", 2, fixed)], false)?.how).toBe("fixed the wait.");
+    expect(taskSummary({ shown: "awaiting delivery" }, [{ ...rep("w", 2, fixed), running: true }], false)?.what).toBe("CI red.");
     expect(taskSummary(done, [], false)).toBeUndefined();
     expect(readableLines("a\n\nb", 1)).toEqual(["a"]);
+    // The task's What is its title and first sentence when short, else the title, so Why and How still show.
+    expect(taskWhat({ title: "Cache", text: "Add a cache. Then more words." })).toBe("Cache: Add a cache.");
+    expect(taskWhat({ title: "Cache", text: "x".repeat(300) })).toBe("Cache");
+    expect(taskWhat({ title: "Cache", text: "Cache" })).toBe("Cache");
+    expect(taskWhat({ text: "y".repeat(300) })).toHaveLength(100);
+  });
+
+  test("a task whose last run is a CI fix: the summary is the main change, not the fix", () => {
+    const main = "## Outcome\nWhat: no cache.\nWhy: every read hit the database.\nHow: added a read cache in PR 31.\n## Commits\n- abc123 Add the cache";
+    const lint = "## Outcome\nWhat: lint failed.\nWhy: an unused import.\nHow: removed it.\n## Commits\n- def456 Fix lint";
+    const shot = "## Outcome\nWhat: screenshots.\nHow: took two.\n## Commits\n- None";
+    const turn = (instruction: string, response: string, at: number) => ({ instruction, response, structured: parseAgentOutcome(response), startedAt: at - 1, finishedAt: at });
+    const turns = [
+      turn("Fix CI: the cache reads are too slow.", main, 2), // the brief: always the main change, even when it says "fix CI"
+      turn("Address the PR: conflicts, CI, review", lint, 4),
+      turn("The repo's check command failed after your last commit. Output: …", lint, 5),
+      turn("Fix the lint errors on the PR.", lint, 6),
+      turn("Take screenshots of the page with orca-shot.", shot, 7),
+    ];
+    expect(turns.map(maintenanceRun)).toEqual([true, true, true, true, true]); // by its text alone the brief reads as a fix too
+    expect(mainReport(turns)).toMatchObject({ at: 2, commits: true });
+    const rep = newestReport("cache", turns)!;
+    expect(rep.at).toBe(7); // the newest run is still the agent's last report
+    const sum = taskSummary({ shown: "done", title: "Cache reads" }, [rep], false)!;
+    expect(sum).toMatchObject({ what: "no cache.", why: "every read hit the database.", how: "added a read cache in PR 31." });
+    expect(sum.full.map((f) => f.label)).toEqual(["cache · main change", "cache"]);
+    // A later run that changes the approach and commits wins over the brief.
+    const redo = turn("Use an LRU cache instead.", main.replace("a read cache", "an LRU cache"), 8);
+    expect(taskSummary({ shown: "done" }, [newestReport("cache", [...turns, redo])!], false)!.how).toBe("added an LRU cache in PR 31.");
+    // A later run with no commit does not replace a run that committed.
+    const talk = turn("Why did you pick a TTL of 60 s?", "## Outcome\nWhat: a question.\nHow: answered it.\n## Commits\n- None", 9);
+    expect(mainReport([...turns, talk])).toMatchObject({ at: 2 });
+    // Only fix runs after the brief and the brief has no text: no main run, What from the task.
+    expect(mainReport([turn("Fix CI.", "", 1), turn("Fix CI.", lint, 2)])).toBeUndefined();
+    expect(taskSummary({ shown: "done", title: "Cache reads" }, [newestReport("w", [turn("Go.", "", 1), turn("Fix CI.", lint, 2)])!], false))
+      .toMatchObject({ what: "Cache reads", why: undefined, how: undefined });
   });
 
   test("newestReport: the newest finished turn with text; running while the newest turn is open", () => {
     const turns = [{ finishedAt: 5, response: "Done." }, { finishedAt: 6, response: "" }, { response: "" }];
-    expect(newestReport("w", turns)).toEqual({ label: "w", at: 5, running: true, outcome: undefined, response: "Done." });
+    expect(newestReport("w", turns)).toEqual({ label: "w", at: 5, running: true, outcome: undefined, response: "Done.", main: { at: 5, outcome: undefined, response: "Done.", commits: false } });
     expect(newestReport("w", [])).toBeUndefined();
   });
 });
@@ -433,23 +471,34 @@ describe("a task's page", () => {
     expect(one("task-diff-stat", changes)!.textContent).toContain("+2−1");
   });
 
-  test("a done task shows What / Why / How from its reaped worker's last report, its PR on the How line, and the full report on demand", async () => {
+  test("a done task shows What / Why / How from its reaped worker's last report as one clamped markdown block (not its later lint fix), its PR under it, and the full report on demand", async () => {
     apiFake.tasksData = [task({
       id: 6, title: "Fix CI", status: "done", shown: "done", repo: "r",
       agents: [{ workstreamId: 20, repo: "r", branch: "fix-ci-gone", archived: true, linkedAt: NOW, linkedBy: "agent" }],
       prs: [{ repo: "r", number: 31, state: "MERGED", url: "https://x/31", title: "Fix CI", via: "link" }],
     })];
     const report = "## Outcome\n- What: CI was red on main.\n- Why: a test waited on a fixed timer.\n- How: the test now waits for the event.\n## Decisions\n- Kept the test.";
-    apiFake.turnsData.set("r::fix-ci-gone", [{ id: "run-1", startedAt: NOW - 10, finishedAt: NOW - 5, response: report, structured: parseAgentOutcome(report) }]);
+    // The last run only fixed lint: the summary stays the main change's.
+    const lint = "## Outcome\n- What: lint failed.\n- Why: an unused import.\n- How: removed it.";
+    apiFake.turnsData.set("r::fix-ci-gone", [
+      { id: "run-1", startedAt: NOW - 10, finishedAt: NOW - 5, instruction: "Make CI wait for the event.", response: report, structured: parseAgentOutcome(report) },
+      { id: "run-2", startedAt: NOW - 4, finishedAt: NOW - 3, instruction: "Address the PR: conflicts, CI, review", response: lint, structured: parseAgentOutcome(lint) },
+    ]);
     await open("/tasks/6");
     const card = await waitFor(() => one("task-summary"));
-    expect(one("task-summary-what", card)!.textContent).toContain("CI was red on main.");
-    expect(one("task-summary-why", card)!.textContent).toContain("a test waited on a fixed timer.");
-    expect(one("task-summary-how", card)!.textContent).toContain("the test now waits for the event.");
-    expect(one("task-pr", one("task-summary-how", card)!)!.dataset.pr).toBe("r#31");
+    const text = one("task-summary-text", card)!;
+    const md = one("markdown", text)!;
+    expect(md.className).toContain("line-clamp-4");
+    expect([...md.querySelectorAll("strong")].map((b) => b.textContent)).toEqual(["What:", "Why:", "How:"]);
+    expect(text.textContent).toContain("CI was red on main.");
+    expect(text.textContent).toContain("a test waited on a fixed timer.");
+    expect(text.textContent).toContain("the test now waits for the event.");
+    expect(text.textContent).not.toContain("lint");
+    expect(one("task-pr", one("task-summary-pr-row", card)!)!.dataset.pr).toBe("r#31");
     expect(one("task-summary-full", card)).toBeUndefined();
     await click(one("task-summary-toggle", card)!);
     expect(one("task-summary-full", card)!.textContent).toContain("Kept the test.");
+    expect(one("task-summary-full", card)!.textContent).toContain("lint failed."); // the full report keeps every run
     // The summary sits above the request; the columns follow the page's width, not the viewport's.
     expect(card.compareDocumentPosition(one("task-text")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(one("task-columns")!.className).toContain("@min-[62rem]/page:grid-cols-");

@@ -4,7 +4,7 @@
 import { TASK_KINDS, taskRef, type TaskAgentLink, type TaskPrLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { AGENTS_REPO, agentOfBranch } from "../../../shared/integrations";
 import { ERRAND_REPO } from "../../../shared/errands";
-import { outcomeSummary, parseAgentOutcome, type AgentOutcome, type AgentTurn } from "../../../shared/agent";
+import { isAutofix, outcomeSummary, parseAgentOutcome, type AgentOutcome, type AgentTurn, type OutcomeSummary } from "../../../shared/agent";
 import { detailPath, type RowTone } from "../workstream";
 
 /** Every shown state, in the order the page lists them (work in hand first, finished last). */
@@ -160,40 +160,91 @@ export function taskPrs(t: { agents: Pick<TaskAgentLink, "repo" | "branch">[]; p
   return out;
 }
 
-/** One agent's last report, for the task's summary: its label and newest turn (`newestReport`). */
-export type AgentReport = { label: string; at: number; running: boolean; outcome?: AgentOutcome; response?: string };
+/** One agent's last report, for the task's summary: its label and newest turn (`newestReport`), and
+ *  `main`, the run that made the main change (`mainReport`), when there is one. */
+export type AgentReport = {
+  label: string; at: number; running: boolean; outcome?: AgentOutcome; response?: string;
+  main?: { at: number; outcome?: AgentOutcome; response?: string; commits: boolean };
+};
+type ReportTurn = Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured" | "instruction">;
+
+const hasText = (t: ReportTurn): boolean => !!(t.structured?.outcome || t.response?.trim());
+/** The run's report lists a commit (not "None"). */
+export const runCommitted = (t: Pick<AgentTurn, "structured">): boolean =>
+  (t.structured?.commits ?? []).some((c) => c.trim() && !/^none\b/i.test(c.trim()));
+
+// A follow-up that only keeps the branch healthy: Address PR (button and upkeep), Resolve conflicts,
+// Orca's autofix, or a message whose first line asks to fix CI, lint, checks, failing tests, conflicts or the
+// review. A screenshot run counts only when it committed nothing.
+const FIX_RUN = /^\s*(?:please\s+)?(?:fix|address|resolve|answer|reply to|rebase|re-?run|retry)\b[^.\n]*?\b(?:ci|lint|eslint|prettier|tsc|type ?checks?|checks?|(?:failing|red|broken) tests?|conflicts?|review|threads?|comments?|green)\b/i;
+/** A run that fixed CI, lint, conflicts or review threads, or only took screenshots: never the source
+ *  of a task's summary (Finn: it was "skewed by lint errors / CI"). */
+export function maintenanceRun(t: ReportTurn): boolean {
+  const i = (t.instruction ?? "").trim();
+  if (isAutofix(i) || /^(?:address the pr\b|resolve merge conflicts\b)/i.test(i)) return true;
+  const head = i.split(/\r?\n/)[0]!;
+  return FIX_RUN.test(head) || (/\b(?:screenshots?|orca-shot)\b/i.test(head) && !runCommitted(t));
+}
+
+/** The run that made an agent's main change: the newest finished run with text that is not a fix run
+ *  (`maintenanceRun`) and committed, else the newest such run with no commit. The agent's FIRST run
+ *  is its brief, so it always counts, even when the task itself is "fix the flaky test". */
+export function mainReport(turns: ReportTurn[]): AgentReport["main"] {
+  const runs = turns.filter((t, i) => t.finishedAt && hasText(t) && (i === 0 || !maintenanceRun(t)));
+  const pick = runs.slice().reverse().find(runCommitted) ?? runs[runs.length - 1];
+  return pick && { at: pick.finishedAt!, outcome: pick.structured, response: pick.response, commits: runCommitted(pick) };
+}
 
 /** An agent's newest turn as a report: `running` while that turn has not finished, and the report of
  *  the newest FINISHED turn with text (a running follow-up keeps the last answer). undefined with none. */
-export function newestReport(label: string, turns: Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured">[]): AgentReport | undefined {
+export function newestReport(label: string, turns: ReportTurn[]): AgentReport | undefined {
   const running = !!turns.length && !turns[turns.length - 1]!.finishedAt;
-  const done = turns.slice().reverse().find((t) => t.finishedAt && (t.structured?.outcome || t.response?.trim()));
+  const done = turns.slice().reverse().find((t) => t.finishedAt && hasText(t));
   if (!done) return running ? { label, at: 0, running } : undefined;
-  return { label, at: done.finishedAt!, running, outcome: done.structured, response: done.response };
+  const main = mainReport(turns);
+  return { label, at: done.finishedAt!, running, outcome: done.structured, response: done.response, ...(main ? { main } : {}) };
 }
 
-/** The outcome summary at the top of a task's page: WHAT the issue was, WHY it happened and HOW it
- *  was resolved — the `What:` / `Why:` / `How:` lines of the task's report, else of the newest
- *  worker report that has them (OUTCOME_CONTRACT). A report from before those lines gives `lines`
- *  instead: its first three readable lines. `full` is every source as markdown, for Show full
- *  report. Shown when the task is finished or awaits delivery, or no agent of it runs. */
-export type TaskSummary = { what?: string; why?: string; how?: string; lines: string[]; full: { label: string; body: string }[] };
+/** The outcome summary at the top of a task's page, about the TASK, not its last run: WHAT the
+ *  problem or request was, WHY (the cause) and HOW the delivered change solves it. Each line comes
+ *  from the task's own report, else from the main-change run of its workers (`mainReport`: a run
+ *  that committed wins, the newest wins), never from a CI, lint, conflict, review or screenshot run.
+ *  What falls back to the task's title and the first line of its request; How, for a report from
+ *  before the lines, to its first two readable lines. `full` is every source as markdown, for Show
+ *  full report. Shown when the task is finished or awaits delivery, or no agent of it runs. */
+export type TaskSummary = { what?: string; why?: string; how?: string; full: { label: string; body: string }[] };
 const FINISHED_STATES: TaskShownState[] = ["done", "awaiting delivery", "checking delivery", "closed without delivery"];
 
-export function taskSummary(t: Pick<TaskView, "shown" | "report">, reports: AgentReport[], running: boolean): TaskSummary | undefined {
+export function taskSummary(
+  t: Pick<TaskView, "shown"> & Partial<Pick<TaskView, "report" | "title" | "text">>, reports: AgentReport[], running: boolean,
+): TaskSummary | undefined {
   if (!FINISHED_STATES.includes(t.shown) && (running || reports.some((r) => r.running))) return undefined;
-  const sources: { label: string; outcome?: AgentOutcome; text: string }[] = [];
-  if (t.report?.trim()) sources.push({ label: "Task report", outcome: parseAgentOutcome(t.report), text: t.report.trim() });
+  const own = t.report?.trim() ? { outcome: parseAgentOutcome(t.report), text: t.report.trim() } : undefined;
+  const mains = reports.flatMap((r) => (r.main ? [{ label: r.label, ...r.main }] : []))
+    .sort((a, b) => Number(b.commits) - Number(a.commits) || b.at - a.at);
+  const main = mains[0] && { label: mains[0].label, outcome: mains[0].outcome, text: mains[0].outcome ? reportMarkdown(mains[0].outcome) : mains[0].response?.trim() ?? "" };
+  const full: TaskSummary["full"] = own ? [{ label: "Task report", body: own.text }] : [];
   for (const r of reports.filter((r) => r.outcome?.outcome || r.response?.trim()).sort((a, b) => b.at - a.at)) {
-    sources.push({ label: r.label, outcome: r.outcome, text: r.outcome ? reportMarkdown(r.outcome) : r.response!.trim() });
+    if (r.main && r.main.at !== r.at) full.push({ label: `${r.label} · main change`, body: r.main.outcome ? reportMarkdown(r.main.outcome) : r.main.response?.trim() ?? "" });
+    full.push({ label: r.label, body: r.outcome ? reportMarkdown(r.outcome) : r.response!.trim() });
   }
-  if (!sources.length) return undefined;
-  const full = sources.map(({ label, text }) => ({ label, body: text }));
-  for (const s of sources) {
-    const sum = s.outcome?.summary ?? outcomeSummary(s.outcome?.outcome ?? s.text);
-    if (sum) return { ...sum, lines: [], full };
-  }
-  return { lines: readableLines(sources[0]!.outcome?.outcome || sources[0]!.text, 3), full };
+  if (!full.length) return undefined;
+  const lines = (s?: { outcome?: AgentOutcome; text: string }): OutcomeSummary =>
+    (s && (s.outcome?.summary ?? outcomeSummary(s.outcome?.outcome ?? s.text))) || {};
+  const a = lines(own), b = lines(main);
+  const old = !a.how && !b.how ? readableLines((own?.outcome?.outcome || own?.text) ?? (main?.outcome?.outcome || main?.text) ?? "", 2).join(" ") : "";
+  return { what: a.what ?? b.what ?? taskWhat(t), why: a.why ?? b.why, how: a.how ?? b.how ?? (old || undefined), full };
+}
+
+/** The task's request in one short line: its title, plus the first sentence of its text when that
+ *  says more and the whole fits in `WHAT_CHARS`, so Why and How still show inside the line clamp on
+ *  a phone. With no title: that sentence, cut to `WHAT_CHARS`. */
+const WHAT_CHARS = 100;
+export function taskWhat(t: Partial<Pick<TaskView, "title" | "text">>): string | undefined {
+  const title = t.title?.trim() ?? "";
+  const first = (readableLines(t.text ?? "", 1)[0] ?? "").match(/^.*?[.!?](?=\s|$)|^.*$/)![0]!.trim();
+  if (title) return first && first !== title && title.length + first.length + 2 <= WHAT_CHARS ? `${title}: ${first}` : title;
+  return first.length > WHAT_CHARS ? `${first.slice(0, WHAT_CHARS - 1).trimEnd()}…` : first || undefined;
 }
 
 /** A worker's report as markdown: the outcome, then its Decisions and Remaining. */

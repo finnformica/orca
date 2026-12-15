@@ -234,13 +234,14 @@ describe("store, backfill, verbs and routes", () => {
     // /reports: each linked worker's newest turns by workstream id, so an archived worker answers.
     // No prompt and no steps; a named agent is left out.
     const report = "## Outcome\nWhat: no cache.\nWhy: never built.\nHow: added one.";
-    await db.startTurn({ repo: "r", branch: "ship-cache", runId: "run-rep-1", provider: "claude", prompt: "secret prompt", startedAt: 1 });
+    await db.startTurn({ repo: "r", branch: "ship-cache", runId: "run-rep-1", provider: "claude", instruction: `Ship the cache. ${"x".repeat(400)}`, prompt: "secret prompt", startedAt: 1 });
     await db.finishTurn("run-rep-1", { status: "done", response: report, structured: parseAgentOutcome(report), finishedAt: 2 });
     await db.archive("r", "ship-cache");
     await call("POST", "/api/tasks/1/link", { agents: ["chief"] });
     const reports = (await call("GET", "/api/tasks/t1/reports")).body.reports;
     expect(reports.map((r: { branch: string }) => r.branch)).toEqual(["ship-cache"]);
-    expect(reports[0].turns).toEqual([{ startedAt: 1, finishedAt: 2, response: report, structured: expect.objectContaining({ summary: { what: "no cache.", why: "never built.", how: "added one." } }) }]);
+    // The start of the instruction rides along (cut to 300 characters), so the page can skip a fix run.
+    expect(reports[0].turns).toEqual([{ startedAt: 1, finishedAt: 2, response: report, instruction: `Ship the cache. ${"x".repeat(284)}`, structured: expect.objectContaining({ summary: { what: "no cache.", why: "never built.", how: "added one." } }) }]);
     expect((await call("GET", "/api/tasks/99/reports")).status).toBe(404);
     expect((await call("POST", "/api/tasks/1/reports")).status).toBe(405);
   });
