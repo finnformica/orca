@@ -106,6 +106,9 @@ function Sub({ label, disabled, children }: { label: string; disabled?: boolean;
   );
 }
 
+// The menu parts other menus build on (a task's ⋯, TaskActions.tsx).
+export { Item as ActionItem, Sub as ActionSub };
+
 function Label({ children }: { children: ReactNode }) {
   return useContext(SheetMenu) ? null : <DropdownMenuLabel>{children}</DropdownMenuLabel>; // the sheet's group already says it
 }
@@ -144,7 +147,91 @@ export function WorkstreamActions({ row, hasWork = true, compact = false, leadin
   // upload + claude) runs for a few seconds. Show a spinner on the Follow up button meanwhile, so the
   // work isn't invisible.
   const [submitting, setSubmitting] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { err, forRow } = useActionRunner();
+  const runner = forRow(row);
+  const { fail } = runner;
+  const items = <WorkstreamMenuItems row={row} hasWork={hasWork} runner={runner} onRename={() => setRenaming(true)} onHideUntil={() => setHidingUntil(true)} />;
+
+  // Icon-only in compact view; labelled otherwise. `icon` keeps every toolbar button a
+  // consistent square so the row lines up regardless of which verbs are present.
+  const icon = compact ? "icon" : "sm";
+  const iconClass = compact ? "size-7" : undefined;
+  const narrow = useNarrow();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const trigger = (onClick?: () => void) => (
+    <Button size={icon} className={iconClass} variant="ghost" aria-label="Actions" data-state-error={err ? "" : undefined}
+      {...(onClick && { onClick, "aria-haspopup": "menu" as const, "aria-expanded": sheetOpen })}>
+      {err && <X className="text-destructive size-3.5" />}
+      {compact ? (!err && <MoreVertical className="size-4" />) : <>Actions <ChevronDown className="size-3.5" /></>}
+    </Button>
+  );
+  return (
+    // `flex flex-col gap-2`, not `space-y-2`: a margin-based gap still reserves space for a
+    // `display:none` sibling (the closed RenameDialog, or the TerminalDialog above this component),
+    // which inflated this wrapper past the toolbar's own height and threw off the Actions cell's
+    // vertical centering on every row. `gap` only spaces boxes the layout actually generates.
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-1">
+        {!menuOnly && quick && <QuickActionButtons row={row} hasWork={hasWork} tipSide={tipSide} />}
+        {!menuOnly && leading}
+        {!menuOnly && showFollowUp && <Button size={icon} className={iconClass} variant="soft" disabled={submitting || row.agentStatus === "running"} onClick={() => setComposing((v) => !v)} aria-label="Follow up">
+          {compact
+            ? (submitting ? <Loader2 className="size-4 animate-spin" /> : <MessageSquarePlus className="size-3.5" />)
+            : <>{submitting && <Loader2 className="size-4 animate-spin" />}Follow up</>}
+        </Button>}
+        {!menuOnly && beforeMenu}
+        {narrow ? (
+          // A phone: the ⋯ opens the items as a bottom sheet — on a tap only, never a long-press.
+          <>
+            {err ? <Tip label={firstLine(err)}>{trigger(() => setSheetOpen(true))}</Tip> : trigger(() => setSheetOpen(true))}
+            <ActionSheet open={sheetOpen} onClose={() => setSheetOpen(false)} title={row.title}>{items}</ActionSheet>
+          </>
+        ) : (
+          <DropdownMenu>
+            {err ? <Tip label={firstLine(err)}><DropdownMenuTrigger asChild>{trigger()}</DropdownMenuTrigger></Tip> : <DropdownMenuTrigger asChild>{trigger()}</DropdownMenuTrigger>}
+            <DropdownMenuContent align={menuOnly ? "end" : "start"} className="min-w-[12rem]">
+              {items}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {menuOnly && contextAt && !narrow && createPortal(
+          // Right-click: the same items, anchored to a zero-size trigger at the pointer. Radix gives it
+          // the menu's keyboard handling (arrows, Enter, Esc) and closes it on an outside click. In
+          // <body>, because the page column has `contain: layout paint`, which would place a `fixed`
+          // anchor against the column instead of the window.
+          <DropdownMenu key={`${contextAt.x},${contextAt.y}`} open onOpenChange={(o) => { if (!o) onContextClose?.(); }}>
+            <DropdownMenuTrigger asChild>
+              <span data-slot="context-anchor" aria-hidden="true" tabIndex={-1} style={{ position: "fixed", left: contextAt.x, top: contextAt.y, width: 0, height: 0 }} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" sideOffset={0} data-slot="row-context-menu" aria-label={`Actions for ${row.title}`} className="min-w-[12rem]"
+              onCloseAutoFocus={(e) => e.preventDefault()}>
+              {items}
+            </DropdownMenuContent>
+          </DropdownMenu>,
+          document.body,
+        )}
+      </div>
+      <RenameDialog row={row} open={renaming} onClose={() => setRenaming(false)} />
+      <HideUntilDialog row={row} open={hidingUntil} onClose={() => setHidingUntil(false)} onFail={(e) => fail("Hide", e)} />
+      {composing && (
+        <FollowUpComposer
+          row={row}
+          onClose={() => setComposing(false)}
+          // Launch failed: reopen with the (still-persisted) prompt and surface why.
+          onFail={(msg) => { fail("Follow up", new Error(msg)); setComposing(true); }}
+          onSubmitting={setSubmitting}
+        />
+      )}
+    </div>
+  );
+}
+
+export type ActionRunner = {
+  run: (action: string, fn: () => Promise<unknown>) => () => Promise<void>;
+  isBusy: (action: string) => boolean;
+  fail: (action: string, e: unknown) => void;
+};
+
   // Wrap every action so it (a) surfaces errors — menu items are fire-and-forget, so a failed
   // promote/merge would otherwise vanish silently — as a failed-action notification (lib/notificationStore: the message, Copy,
   // Ask the orchestrator), never as text in the row, where it broke the Agents list's layout; the ⋯
@@ -153,21 +240,49 @@ export function WorkstreamActions({ row, hasWork = true, compact = false, leadin
   // link, the chat and the menu itself stay usable. A second click on the SAME action while it's
   // still running is a no-op (`isBusy` guards `run`); if the server itself refuses because the agent
   // is already running, that lands in `fail` as the usual error toast — no extra client-side rule.
+// Busy is keyed by the row AND the action, so one runner serves a menu of several workstreams (a
+// task's ⋯, TaskActions.tsx).
+export function useActionRunner() {
   const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
-  const isBusy = (action: string) => busyActions.has(action);
-  const fail = (action: string, e: unknown) => {
-    setErr(e instanceof Error ? e.message : String(e));
-    actionFailed({ action, title: row.title, repo: row.repo, branch: row.branch, prNumber: row.prNumber }, e);
+  const [err, setErr] = useState<string | null>(null);
+  const forRow = (row: Row): ActionRunner => {
+    const key = (action: string) => `${row.repo}::${row.branch}::${action}`;
+    const fail = (action: string, e: unknown) => {
+      setErr(e instanceof Error ? e.message : String(e));
+      actionFailed({ action, title: row.title, repo: row.repo, branch: row.branch, prNumber: row.prNumber }, e);
+    };
+    const run = (action: string, fn: () => Promise<unknown>) => async () => {
+      const k = key(action);
+      if (busyActions.has(k)) return;
+      setErr(null);
+      setBusyActions((s) => new Set(s).add(k));
+      try { await fn(); }
+      catch (e) { fail(action, e); }
+      finally { setBusyActions((s) => { const next = new Set(s); next.delete(k); return next; }); }
+    };
+    return { run, fail, isBusy: (action) => busyActions.has(key(action)) };
   };
-  const run = (action: string, fn: () => Promise<unknown>) => async () => {
-    if (busyActions.has(action)) return;
-    setErr(null);
-    setBusyActions((s) => new Set(s).add(action));
-    try { await fn(); }
-    catch (e) { fail(action, e); }
-    finally { setBusyActions((s) => { const next = new Set(s); next.delete(action); return next; }); }
-  };
+  return { err, forRow };
+}
 
+// A phone's menu: the items as a bottom sheet of large touch rows (Item / Sub read `SheetMenu`).
+export function ActionSheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+  return (
+    <BottomSheet open={open} onClose={onClose} title={title} slot="actions-sheet">
+      <SheetMenu.Provider value={onClose}>
+        <div role="menu" aria-label={`Actions for ${title}`} className="-mx-2 -my-2 flex flex-col">{children}</div>
+      </SheetMenu.Provider>
+    </BottomSheet>
+  );
+}
+
+// The ⋯ menu's items for one workstream, as Radix menu items (inside a DropdownMenuContent or a
+// DropdownMenuSub) or, inside an ActionSheet, as sheet rows. Rename… and Hide ▸ Until a date… open
+// dialogs the CALLER owns (`onRename` / `onHideUntil`), because a menu's content unmounts on close.
+export function WorkstreamMenuItems({ row, hasWork = true, runner, onRename, onHideUntil }: {
+  row: Row; hasWork?: boolean; runner: ActionRunner; onRename: () => void; onHideUntil: () => void;
+}) {
+  const { run, isBusy } = runner;
   const isPr = Boolean(row.prNumber);
   const notified = Boolean(row.slackNotifiedAt);
   const bumpDue = shouldBump(row.slackNotifiedAt, row.slackLastBumpedAt, Date.now(), staleHours());
@@ -185,27 +300,13 @@ export function WorkstreamActions({ row, hasWork = true, compact = false, leadin
     catch { await copyText(slackClipboard({ title: row.title, prNumber: row.prNumber ?? 0, prUrl: row.prUrl, previewUrl: row.previewUrl }, "notify").text, "Slack message"); }
   };
   const confirmMerge = async () => { if (await confirmDialog(mergeConfirm(row))) await run("Merge", () => merge(row))(); };
-
-  // Icon-only in compact view; labelled otherwise. `icon` keeps every toolbar button a
-  // consistent square so the row lines up regardless of which verbs are present.
-  const icon = compact ? "icon" : "sm";
-  const iconClass = compact ? "size-7" : undefined;
-  const narrow = useNarrow();
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const trigger = (onClick?: () => void) => (
-    <Button size={icon} className={iconClass} variant="ghost" aria-label="Actions" data-state-error={err ? "" : undefined}
-      {...(onClick && { onClick, "aria-haspopup": "menu" as const, "aria-expanded": sheetOpen })}>
-      {err && <X className="text-destructive size-3.5" />}
-      {compact ? (!err && <MoreVertical className="size-4" />) : <>Actions <ChevronDown className="size-3.5" /></>}
-    </Button>
-  );
   const hidden = hiddenState(row.hiddenUntil);
   const menu = workstreamMenu(row, { previewConfigured: previewConfigured(row.repo), moveTargets: moveTargets.length });
   const has = (id: MenuItemId) => Object.values(menu).some((ids) => ids.includes(id));
   const chatPath = detailPath(row);
   const openUrl = (url?: string) => url && window.open(url, "_blank", "noreferrer");
   const copy = (action: string, text: () => string | Promise<string>, label: string) => run(action, async () => { await copyText(await text(), label); });
-  const items = (
+  return (
     <>
       {/* Open ▸ — every place this workstream lives; Orchestrator only fills its composer, never sends. */}
       <Sub label="Open">
@@ -282,7 +383,7 @@ export function WorkstreamActions({ row, hasWork = true, compact = false, leadin
       )}
       {canVerify(row) && row.verified && <Item icon={ShieldOff} onSelect={() => setVerified(row, false)}>Clear verified</Item>}
       {/* Rename — fix a broken/auto title. AI suggests a name (editable); a PR renames on GitHub. */}
-      <Item icon={Pencil} onSelect={() => setRenaming(true)}>Rename…</Item>
+      <Item icon={Pencil} onSelect={() => onRename()}>Rename…</Item>
 
       {/* Hide ▸ and Archive: the card leaves the main view, the work does not change (workstream.ts
           hiddenState). A hidden or archived card offers Unhide / Unarchive instead. */}
@@ -292,7 +393,7 @@ export function WorkstreamActions({ row, hasWork = true, compact = false, leadin
           <Sub label="Hide">
             <Item icon={EyeOff} busy={isBusy("Hide")} onSelect={run("Hide", () => setHidden(row, Date.now() + DAY_MS))}>For 1 day</Item>
             <Item icon={EyeOff} busy={isBusy("Hide")} onSelect={run("Hide", () => setHidden(row, Date.now() + 7 * DAY_MS))}>For 1 week</Item>
-            <Item icon={CalendarClock} onSelect={() => setHidingUntil(true)}>Until a date…</Item>
+            <Item icon={CalendarClock} onSelect={() => onHideUntil()}>Until a date…</Item>
           </Sub>
           <Item icon={Archive} busy={isBusy("Archive")} onSelect={run("Archive", () => setHidden(row, HIDDEN_FOREVER))}>Archive</Item>
         </>
@@ -325,69 +426,6 @@ export function WorkstreamActions({ row, hasWork = true, compact = false, leadin
         </Item>
       )}
     </>
-  );
-  return (
-    // `flex flex-col gap-2`, not `space-y-2`: a margin-based gap still reserves space for a
-    // `display:none` sibling (the closed RenameDialog, or the TerminalDialog above this component),
-    // which inflated this wrapper past the toolbar's own height and threw off the Actions cell's
-    // vertical centering on every row. `gap` only spaces boxes the layout actually generates.
-    <div className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-center gap-1">
-        {!menuOnly && quick && <QuickActionButtons row={row} hasWork={hasWork} tipSide={tipSide} />}
-        {!menuOnly && leading}
-        {!menuOnly && showFollowUp && <Button size={icon} className={iconClass} variant="soft" disabled={submitting || row.agentStatus === "running"} onClick={() => setComposing((v) => !v)} aria-label="Follow up">
-          {compact
-            ? (submitting ? <Loader2 className="size-4 animate-spin" /> : <MessageSquarePlus className="size-3.5" />)
-            : <>{submitting && <Loader2 className="size-4 animate-spin" />}Follow up</>}
-        </Button>}
-        {!menuOnly && beforeMenu}
-        {narrow ? (
-          // A phone: the ⋯ opens the items as a bottom sheet — on a tap only, never a long-press.
-          <>
-            {err ? <Tip label={firstLine(err)}>{trigger(() => setSheetOpen(true))}</Tip> : trigger(() => setSheetOpen(true))}
-            <BottomSheet open={sheetOpen} onClose={() => setSheetOpen(false)} title={row.title} slot="actions-sheet">
-              <SheetMenu.Provider value={() => setSheetOpen(false)}>
-                <div role="menu" aria-label={`Actions for ${row.title}`} className="-mx-2 -my-2 flex flex-col">{items}</div>
-              </SheetMenu.Provider>
-            </BottomSheet>
-          </>
-        ) : (
-          <DropdownMenu>
-            {err ? <Tip label={firstLine(err)}><DropdownMenuTrigger asChild>{trigger()}</DropdownMenuTrigger></Tip> : <DropdownMenuTrigger asChild>{trigger()}</DropdownMenuTrigger>}
-            <DropdownMenuContent align={menuOnly ? "end" : "start"} className="min-w-[12rem]">
-              {items}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-        {menuOnly && contextAt && !narrow && createPortal(
-          // Right-click: the same items, anchored to a zero-size trigger at the pointer. Radix gives it
-          // the menu's keyboard handling (arrows, Enter, Esc) and closes it on an outside click. In
-          // <body>, because the page column has `contain: layout paint`, which would place a `fixed`
-          // anchor against the column instead of the window.
-          <DropdownMenu key={`${contextAt.x},${contextAt.y}`} open onOpenChange={(o) => { if (!o) onContextClose?.(); }}>
-            <DropdownMenuTrigger asChild>
-              <span data-slot="context-anchor" aria-hidden="true" tabIndex={-1} style={{ position: "fixed", left: contextAt.x, top: contextAt.y, width: 0, height: 0 }} />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" sideOffset={0} data-slot="row-context-menu" aria-label={`Actions for ${row.title}`} className="min-w-[12rem]"
-              onCloseAutoFocus={(e) => e.preventDefault()}>
-              {items}
-            </DropdownMenuContent>
-          </DropdownMenu>,
-          document.body,
-        )}
-      </div>
-      <RenameDialog row={row} open={renaming} onClose={() => setRenaming(false)} />
-      <HideUntilDialog row={row} open={hidingUntil} onClose={() => setHidingUntil(false)} onFail={(e) => fail("Hide", e)} />
-      {composing && (
-        <FollowUpComposer
-          row={row}
-          onClose={() => setComposing(false)}
-          // Launch failed: reopen with the (still-persisted) prompt and surface why.
-          onFail={(msg) => { fail("Follow up", new Error(msg)); setComposing(true); }}
-          onSubmitting={setSubmitting}
-        />
-      )}
-    </div>
   );
 }
 
@@ -461,7 +499,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Hide ▸ Until a date…: shadcn's Calendar inline (a popover would portal outside the modal dialog).
 // The card comes back at the start of the picked day, local time.
-function HideUntilDialog({ row, open, onClose, onFail }: { row: Row; open: boolean; onClose: () => void; onFail: (e: unknown) => void }) {
+export function HideUntilDialog({ row, open, onClose, onFail }: { row: Row; open: boolean; onClose: () => void; onFail: (e: unknown) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [day, setDay] = useState<Date | undefined>();
   useEffect(() => {

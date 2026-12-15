@@ -39,6 +39,8 @@ import { CiChip } from "./PrPanels";
 import { AgentSignals, PrSignals, ReportLine, TONE_DOT } from "./AgentParts";
 import { FilesChanged } from "./FilesChanged";
 import { StatusHoverCard } from "./StatusCard";
+import { TaskActions, useTaskMenu } from "./TaskActions";
+import { taskActionTargets } from "@/lib/taskActions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -153,10 +155,13 @@ function TaskRow({ t }: { t: TaskView }) {
   // The agents are on the task's page; here only their last reports.
   const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [{ a, row }] : []; });
   const prs = taskPrs(t, rows);
+  // The quick actions of the task's workstreams and PRs (TaskActions.tsx): right-click, or long-press on touch.
+  const menu = useTaskMenu(taskActionTargets(t, rows).length > 0);
   return (
     <div data-slot="task-row" data-task={t.id} data-shown={t.shown} role="link" tabIndex={0} onClick={onClick}
-      onKeyDown={(e) => { if (e.key === "Enter") open(); }}
-      className="hover:bg-accent/40 flex cursor-pointer flex-col gap-1.5 px-4 py-3">
+      onKeyDown={(e) => { if (e.key === "Enter") open(); }} {...menu.handlers}
+      className="hover:bg-accent/40 flex cursor-pointer flex-col gap-1.5 px-4 py-3 [-webkit-touch-callout:none]">
+      <TaskActions t={t} at={menu.at} onClose={menu.close} />
       <div className="flex min-w-0 items-center gap-2">
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{taskRef(t.id)}</span>
         <span className="min-w-0 truncate text-[13px] font-medium" data-slot="task-title">{t.title}</span>
@@ -379,6 +384,7 @@ export function TaskPage({ id }: { id: number }) {
             {t.status !== "done"
               ? <Button size="sm" data-slot="task-done" disabled={busy} onClick={() => setFinishing(true)}>Mark done</Button>
               : <Button size="sm" variant="outline" data-slot="task-reopen" disabled={busy} onClick={() => void act("Reopen", () => api.updateTask(t.id, { status: "in_progress" }))}>Reopen</Button>}
+            <TaskActions t={t} button />
           </div>
         </div>
         <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
