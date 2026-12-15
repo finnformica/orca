@@ -7,7 +7,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   LONG_PRESS_DEFAULT_MS, SHOT_MEMORY_MAX_GB, browserCommand, createShooter, diskStore, findBrowser,
-  parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
+  localStorageScript, parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
 } from "../server/screenshot";
 import { WORKER_BIN, agentEnv } from "../server/agent";
 import { native } from "./happydom";
@@ -183,6 +183,26 @@ describe("SHOT3 requests and storage", () => {
     expect(r).toMatchObject({ viewport: { width: 390, height: 844 }, dark: true, steps: [{ click: "#go" }, { hover: "#menu" }], label: "after-dark" });
   });
 
+  test("localStorage: an object of strings, bounded, and dropped when empty", () => {
+    expect(parseShotRequest({ url: "http://x" }).localStorage).toBeUndefined();
+    expect(parseShotRequest({ url: "http://x", localStorage: {} }).localStorage).toBeUndefined();
+    expect(parseShotRequest({ url: "http://x", localStorage: { "flow-test-prototype.tour-seen": "1" } }).localStorage)
+      .toEqual({ "flow-test-prototype.tour-seen": "1" });
+    expect(() => parseShotRequest({ url: "http://x", localStorage: "nope" })).toThrow(/localStorage must be an object/);
+    expect(() => parseShotRequest({ url: "http://x", localStorage: [1] })).toThrow(/localStorage must be an object/);
+    expect(() => parseShotRequest({ url: "http://x", localStorage: { a: 1 } })).toThrow(/key and value must be a string/);
+    expect(() => parseShotRequest({ url: "http://x", localStorage: { a: "x".repeat(2001) } })).toThrow(/key and value must be a string/);
+    const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${i}`, "v"]));
+    expect(() => parseShotRequest({ url: "http://x", localStorage: many })).toThrow(/at most 20/);
+  });
+
+  test("localStorageScript sets each pair only on the target's own origin", () => {
+    const script = localStorageScript("http://localhost:5173/tour", { "a.seen": "1", b: "2" });
+    expect(script).toContain('window.location.origin === "http://localhost:5173"');
+    expect(script).toContain('window.localStorage.setItem("a.seen", "1")');
+    expect(script).toContain('window.localStorage.setItem("b", "2")');
+  });
+
   test("the disk store serves by id and never a path outside its dir", async () => {
     const st = store();
     const saved = await st.put("shot-1-before.png", PNG);
@@ -260,6 +280,27 @@ describe("SHOT4 workers", () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test("--local-storage is repeatable and carries key/value pairs to the bridge", async () => {
+    let got: any;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { got = await r.json(); return native.Response.json({ path: "/tmp/shot-ls.png" }); } });
+    try {
+      const proc = Bun.spawn([
+        join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--local-storage", "flow-test-prototype.tour-seen=1", "--local-storage", "theme=dark",
+      ], { env: { ...process.env, ORCA_URL: `http://127.0.0.1:${server.port}` }, stdout: "pipe", stderr: "pipe" });
+      expect(await proc.exited).toBe(0);
+      expect(got.localStorage).toEqual({ "flow-test-prototype.tour-seen": "1", theme: "dark" });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("--local-storage with no = is a clear error", async () => {
+    const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--local-storage", "novalue"], { stdout: "pipe", stderr: "pipe" });
+    const err = await new Response(proc.stderr).text();
+    expect(await proc.exited).toBe(2);
+    expect(err).toContain("--local-storage needs key=value");
   });
 
   test("--ms with no preceding --long-press is a clear error", async () => {
@@ -501,6 +542,32 @@ describe("SHOT5 real clicks open Radix-style pointerdown-only menus", () => {
       });
       expect(shot.console).toBeDefined();
       expect(shot.console).not.toContain("console.warning: long-press-fired");
+    } finally {
+      server.stop(true);
+    }
+  }, 20_000);
+
+  // The page's own script reads localStorage and acts on it at once — like the welcome tour this
+  // option exists to skip (CLAUDE.md: `flow-test-prototype.tour-seen=1`). This proves the value is
+  // there BEFORE that script runs, not just before the capture.
+  test("--local-storage sets a value the page's own first script can already read", async () => {
+    if (skip()) return;
+    const server = Bun.serve({
+      port: 0, hostname: "127.0.0.1",
+      fetch: () => new native.Response(
+        `<!doctype html><html><body><script>console.warn('tour-seen=' + (localStorage.getItem('tour-seen') || 'missing'));</script></body></html>`,
+        { headers: { "content-type": "text/html" } },
+      ),
+    });
+    try {
+      const s = createShooter({ store: store(), browser: () => binary!, scoped: () => false, timeoutMs: 8_000 });
+      const shot = await s.shoot({
+        url: `http://127.0.0.1:${server.port}/`,
+        viewport: { width: 390, height: 844 },
+        console: true,
+        localStorage: { "tour-seen": "1" },
+      });
+      expect(shot.console).toContain("console.warning: tour-seen=1");
     } finally {
       server.stop(true);
     }

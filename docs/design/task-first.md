@@ -88,10 +88,11 @@ Agents and the user set the stored `status`. The UI and the board show a **shown
 function (`taskShownState`, `shared/tasks.ts`) makes it from the stored status, the report and the
 states of the task's PRs in `pr_state`:
 
-1. A report is attached: **done**.
-2. No PR: the stored status.
-3. A PR is not in `pr_state` yet: the stored status, or **checking delivery** when it is done.
-4. At least one PR is open: the stored status, or **awaiting delivery** when it is done.
+1. At least one PR is open: the stored status, or **awaiting delivery** when it is done. This wins
+   even over an attached report: an open PR means the task is not delivered yet.
+2. A report is attached: **done**.
+3. No PR: the stored status.
+4. A PR is not in `pr_state` yet: the stored status, or **checking delivery** when it is done.
 5. No PR is open and at least one merged: **done**.
 6. Every PR closed without a merge: the stored status, or **closed without delivery** when it is done.
 

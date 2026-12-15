@@ -16,6 +16,7 @@ import { usageExpandedAtom } from "@/lib/atoms";
 import { openTip } from "./tip";
 import * as centre from "@/lib/notificationStore";
 import { shapeCodexUsage, shapeUsage } from "../server/usage";
+import { USAGE_FIT_MARGIN_PX, usageChipsFit } from "@/workstream";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -592,6 +593,21 @@ test("headerUsage: exhausted/locked logins still count toward the mean — same 
   expect(r.tooltip).toBe("5-hour window · 2 logins in rotation · 2 exhausted");
 });
 
+test("headerAccounts: one chip per hydra login, muted out of rotation or stale; none with no hydra", async () => {
+  const { headerAccounts } = await import("../web/src/workstream");
+  const w = (utilization: number) => ({ utilization, resetsAt: null });
+  expect(headerAccounts(null)).toEqual([]);
+  expect(headerAccounts({ claude: { fiveHour: w(38), sevenDay: w(55), extra: null }, codex: null })).toEqual([]);
+  const u = { claude: null, codex: null, profiles: [
+    { name: "work", state: "ok", usage: { fiveHour: w(80), sevenDay: w(9), extra: null } },
+    { name: "gone", state: "not signed in on this machine", usage: null },
+  ] };
+  expect(headerAccounts(u)).toEqual([
+    { name: "work", pct: 80, muted: false, tip: "work · 5-hour window 80%" },
+    { name: "gone", pct: null, muted: true, tip: "gone · no usage reading · Not signed in on this machine — hydra login <name> to add it" },
+  ]);
+});
+
 test("headerUsage: disabled / signed-out-here logins never used — null with none left to show", async () => {
   const { headerUsage } = await import("../web/src/workstream");
   const u = { claude: null, codex: null, profiles: [{ name: "work", state: "disabled", usage: null }] };
@@ -628,14 +644,44 @@ test("the header meter shows the ring + percent for a single login", async () =>
   expect(meter.className).toContain("max-md:hidden"); // hidden on phone widths
 });
 
-test("the header meter is the fleet mean across several logins, not any one of them", async () => {
+// With hydra logins the desktop meter is a row of per-account chips; the aggregate (fleet mean)
+// chip is the phone's (`header-usage-phone`, md:hidden — in the DOM at every width).
+const phoneMeter = () => container!.querySelector<HTMLButtonElement>('[data-slot="header-usage-phone"]');
+const accountChips = () => [...container!.querySelectorAll<HTMLButtonElement>('[data-slot="header-usage-account"]')];
+
+test("the phone's header chip is the fleet mean across several logins, not any one of them", async () => {
   const profile = (name: string, pct: number) =>
     ({ name, state: "ok", usage: { fiveHour: { utilization: pct, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, extra: null } });
   apiFake.usageData = { claude: null, codex: null, profiles: [profile("work", 80), profile("personal", 20)] };
   await mount("/agents");
-  const meter = headerMeter()!;
+  const meter = phoneMeter()!;
   expect(meter.textContent).toBe("50%"); // mean of 80/20 — not 80, not 20
   expect(meter.getAttribute("aria-label")).toBe("Claude usage — 5-hour window · 2 logins in rotation");
+  expect(meter.className).toContain("md:hidden"); // the phone only
+  // The per-account row is desktop only: its fit box hides it (and the aggregate chip it collapses to).
+  expect(headerMeter()!.closest("[data-slot='header-usage-fit']")!.className).toContain("max-md:hidden");
+});
+
+test("the desktop header shows every hydra login as its own chip: name, current window percent, the reset in a Tip", async () => {
+  const in90m = new Date(Date.now() + 90 * 60_000).toISOString();
+  const w = (utilization: number, resetsAt: string | null = null) => ({ utilization, resetsAt });
+  apiFake.usageData = { claude: null, codex: null, profiles: [
+    { name: "work", state: "ok", usage: { fiveHour: w(35, in90m), sevenDay: w(10), extra: null } },
+    { name: "finnformica", state: "token stale — refreshes on next launch", usage: { fiveHour: w(70), sevenDay: w(20), extra: null } },
+    { name: "formicsoftware", state: "disabled", usage: { fiveHour: w(5), sevenDay: w(50), extra: null } },
+    { name: "ultra", state: "ok", usage: { fiveHour: null, sevenDay: w(12), extra: null } },
+  ] };
+  await mount("/agents");
+  const row = headerMeter()!;
+  expect(row.getAttribute("role")).toBe("group");
+  const chips = accountChips();
+  expect(chips.map((c) => c.textContent)).toEqual(["work35%", "finnformica70%", "formicsoftware5%", "ultra12%"]);
+  expect(chips.map((c) => c.dataset.muted ?? null)).toEqual([null, "true", "true", null]); // stale and disabled are muted
+  expect(chips[1]!.className).toContain("opacity-50");
+  for (const c of chips) expect(c.getAttribute("title")).toBeNull(); // no native hover box
+  expect(openTip(chips[0]!).textContent).toBe("work · 5-hour window 35% · resets in 1h 30m");
+  expect(openTip(chips[2]!).textContent).toContain("Disabled — out of hydra's rotation");
+  expect(openTip(chips[3]!).textContent).toBe("ultra · Weekly 12%"); // no 5-hour limit: the weekly window
 });
 
 // The regression this guards: the header once computed its own per-login pick (33%) while the Usage
@@ -646,7 +692,7 @@ test("the header meter's percent matches the Usage card's own headline 5-hour ro
     ({ name, state: "ok", usage: { fiveHour: { utilization: pct, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, extra: null } });
   apiFake.usageData = { claude: null, codex: null, profiles: [profile("work", 80), profile("personal", 20), profile("side", 61)] };
   await mount("/overview");
-  const meter = headerMeter()!;
+  const meter = phoneMeter()!; // with hydra logins the aggregate chip is the phone's
   const headline = rows("fleet")[0]!; // "5-hour window 54% / 100%"
   expect(headline.startsWith("5-hour window")).toBe(true);
   expect(`${meter.textContent} / 100%`).toBe(headline.replace("5-hour window ", ""));
@@ -662,6 +708,24 @@ test("hovering (or focusing) the header meter opens a HoverCard with the SAME Us
   expect(panel.textContent).toContain("5-hour window");
   expect(panel.textContent).toContain("38%");
   await blurMeter();
+});
+
+// Finn 2026-12-15: a click on the aggregate chip opens the same usage card; it no longer goes to the
+// Overview. The phone chip (a tap) follows the same rule. A second click closes a card a click opened.
+test("a click on the aggregate chip opens the usage card in place and stays on the page", async () => {
+  const profile = (name: string, pct: number) =>
+    ({ name, state: "ok", usage: { fiveHour: { utilization: pct, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, extra: null } });
+  apiFake.usageData = { claude: null, codex: null, profiles: [profile("work", 80), profile("personal", 20)] };
+  await mount("/agents");
+  const chip = phoneMeter()!;
+  const click = () => act(async () => { chip.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); });
+  expect(document.querySelector("[data-slot='usage-card']")).toBeNull();
+  await click();
+  expect(chip.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-slot='usage-card']")!.textContent).toContain("5-hour window");
+  expect(location.pathname).toBe("/agents"); // no navigation to the Overview
+  await click();
+  expect(chip.getAttribute("aria-expanded")).toBe("false");
 });
 
 // An Ultra login has no 5-hour window (fiveHour null): its slot says so, the fleet's 5-hour mean
@@ -716,4 +780,15 @@ test("the Usage card draws a weekly-only login: 'no 5-hour limit' in its 5-hour 
     "5-hour window no 5-hour limit — / —", "Weekly 6% / 100%", "Fable weekly 8% / 100%",
   ]);
   expect(group("login:ultra")!.querySelector("[data-slot='usage-state']")).toBeNull(); // ok: no state pill
+});
+
+test("the header's per-account chips collapse by the header's free width, not a breakpoint", () => {
+  const w = { fullW: 300, aggW: 60 };
+  // Shown chips stay while nothing truncates; a crowded header (a long crumb, a docked panel) collapses them.
+  expect(usageChipsFit({ ...w, expanded: true, crowded: false, slack: 0 })).toBe(true);
+  expect(usageChipsFit({ ...w, expanded: true, crowded: true, slack: 0 })).toBe(false);
+  // The aggregate chip expands only when the whole row fits with the margin to spare: no flap at the edge.
+  expect(usageChipsFit({ ...w, expanded: false, crowded: false, slack: 240 })).toBe(false);
+  expect(usageChipsFit({ ...w, expanded: false, crowded: false, slack: 240 + USAGE_FIT_MARGIN_PX })).toBe(true);
+  expect(usageChipsFit({ ...w, expanded: false, crowded: true, slack: 1000 })).toBe(false);
 });

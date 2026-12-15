@@ -70,6 +70,10 @@ async function makeShimDir(opts: {
   installExit?: number;
   orchestratorRunning?: boolean;
   kickstartExit?: number;
+  /** Set: the `hydra` shim traces its call, prints `hydraOut` and exits with this. Unset: a silent
+   *  no-op, so no test ever runs the machine's real `hydra update`. */
+  hydraExit?: number;
+  hydraOut?: string;
 }): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "orca-ad-shim-"));
   const { trace, bunExit = 0, installExit = 0, orchestratorRunning = false, kickstartExit = 0 } = opts;
@@ -155,7 +159,15 @@ async function makeShimDir(opts: {
     ].join("\n") + "\n",
   );
 
-  for (const bin of ["sudo", "systemctl", "bun", "curl", "launchctl"]) await chmod(join(dir, bin), 0o755);
+  const hydraOut = opts.hydraOut ?? "hydra is up to date (abc1234, main)";
+  await writeFile(
+    join(dir, "hydra"),
+    opts.hydraExit === undefined
+      ? "#!/bin/sh\nexit 0\n"
+      : `#!/bin/sh\necho "hydra-$*" >> "${trace}"\necho '${hydraOut}' >&2\nexit ${opts.hydraExit}\n`,
+  );
+
+  for (const bin of ["sudo", "systemctl", "bun", "curl", "launchctl", "hydra"]) await chmod(join(dir, bin), 0o755);
   return dir;
 }
 
@@ -251,6 +263,54 @@ test("behind + idle: pull, build, restart in that order", async () => {
     "build-before-restart",
     "systemctl-restart",
   ]);
+});
+
+test("each deploy runs `hydra update` after the build and before the restart; a new hydra is logged", async () => {
+  const { origin, box, state, trace } = await setup();
+  const newHead = await advanceOrigin(origin);
+  const shim = await makeShimDir({ trace, hydraExit: 0, hydraOut: "hydra updated 7037d09 → a697bd4 (main):" });
+
+  const { log } = await runScript(baseEnv(box, state, shim));
+
+  expect((await readFile(trace, "utf8")).trim().split("\n")).toEqual(["bun-build-ran", "bun-build-ok", "hydra-update", "build-before-restart", "systemctl-restart"]);
+  expect(log).toContain("hydra updated 7037d09 → a697bd4 (main):");
+  expect(log).toContain(`deployed ${newHead.slice(0, 12)}`);
+});
+
+test("hydra already up to date: nothing about hydra in the log", async () => {
+  const { origin, box, state, trace } = await setup();
+  await advanceOrigin(origin);
+  const shim = await makeShimDir({ trace, hydraExit: 0 });
+  const { log } = await runScript(baseEnv(box, state, shim));
+  expect(await readFile(trace, "utf8")).toContain("hydra-update");
+  expect(log).not.toContain("hydra");
+});
+
+test("`hydra update` fails: one log line, the deploy still restarts the bridge", async () => {
+  const { origin, box, state, trace } = await setup();
+  const newHead = await advanceOrigin(origin);
+  const shim = await makeShimDir({ trace, hydraExit: 1, hydraOut: "hydra: the checkout has local changes" });
+  const { code, log } = await runScript(baseEnv(box, state, shim));
+  expect(code).toBe(0);
+  expect(log).toContain("hydra update failed, deploying anyway: hydra: the checkout has local changes");
+  expect(await readFile(trace, "utf8")).toContain("systemctl-restart");
+  expect(log).toContain(`deployed ${newHead.slice(0, 12)}`);
+});
+
+test("no deploy (up to date, busy, or a failed build): `hydra update` does not run", async () => {
+  const a = await setup();
+  await runScript(baseEnv(a.box, a.state, await makeShimDir({ trace: a.trace, hydraExit: 0 })));
+  expect(await readFile(a.trace, "utf8")).toBe("");
+
+  const b = await setup();
+  await advanceOrigin(b.origin);
+  await runScript(baseEnv(b.box, b.state, await makeShimDir({ trace: b.trace, hydraExit: 0, orchestratorRunning: true })));
+  expect(await readFile(b.trace, "utf8")).toBe("");
+
+  const c = await setup();
+  await advanceOrigin(c.origin);
+  await runScript(baseEnv(c.box, c.state, await makeShimDir({ trace: c.trace, hydraExit: 0, bunExit: 1 })));
+  expect(await readFile(c.trace, "utf8")).not.toContain("hydra-update");
 });
 
 // With ORCA_REUSE_PORT=1 in the box's .env the restart is a slot swap (deploy/orca@.service): start the

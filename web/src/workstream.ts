@@ -385,7 +385,7 @@ export const KEEP_PR_TEXT_IN_SYNC = "After your changes, read the PR's current t
 /** How to show a file in the Orca chat (`replyAttachments`). In SCREENSHOTS, so every
  *  worker has it, and in every orchestrator wake. */
 export const CHAT_IMAGES = "The Orca chat attaches a file to your reply when the reply names its path under the Orca attachments dir: a plain line shot: <path>, a bare path, or a markdown image of one, ![label](<path>). An image shows as a thumbnail, another file as a download chip. Do not put the path in backticks or a code block: there it stays text. To show the user a screenshot or a file, put its path in your reply like that. Do not upload it elsewhere for them.";
-export const SCREENSHOTS = "To see a UI, the ONLY allowed way to take a screenshot is `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--press <key>] [--type <text>] [--hover <sel>] [--scroll <y|sel>] [--label before|after] [--console]` (it queues on Orca's one memory-capped browser and prints `shot: <path>`; Read the PNG to look at it). If a page shows blank or a spinner, add `--console` to print its exceptions and failed requests. `--click` is a real mouse click, so it opens a Radix UI dropdown/menu trigger (those open on pointerdown, not plain `click`); `--press <key>` sends a named key (Enter, Escape, ArrowDown, …), repeatable and ordered with `--click`, for navigating a menu once it's open. `--type <text>` types into the focused field (`--click` it first). Never launch a browser yourself: chrome-devtools-mcp, playwright-mcp, @playwright/mcp, Playwright browser launches outside tests and puppeteer are banned. orca-shot is the only way to look at a page. Orca kills any other browser in an agent's scope and flags the workstream. Run Playwright e2e tests only in the test queue's e2e slot (`orca-run --kind e2e -- <command>`). Screenshots are optional: commit and push your work FIRST, then take one only if it helps; if it times out or the queue is busy, give up and move on rather than retrying. For a UI change, list each before/after shot line in your Verification on its own line as shot: <path>, with no backticks around it, so the chat attaches the image. To run Orca itself for a screenshot, use `scripts/preview-orca.sh` (a read-only preview bridge) — never start `server/index.ts` or `bun run dev` directly: a full bridge left running from a worktree acts on the shared database with stale code. If the repo deploys a remote PR preview, take the final screenshots from that preview: commit and push first, then run `orca-shot --preview [/path] [--pr N] [the same flags]` with a Bash timeout of 10 minutes (it waits for the deploy of your pushed head commit and signs in). Use a local stack only to debug, never for the final screenshots. If it says there is no open PR, do not open one: say in Remaining that the preview screenshots wait on a PR, and the orchestrator opens a draft PR early and asks you for them. If it says the repo has no remotePreview, shoot a URL as above. " + CHAT_IMAGES;
+export const SCREENSHOTS = "To see a UI, the ONLY allowed way to take a screenshot is `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--press <key>] [--type <text>] [--hover <sel>] [--scroll <y|sel>] [--local-storage key=value] [--label before|after] [--console]` (it queues on Orca's one memory-capped browser and prints `shot: <path>`; Read the PNG to look at it). If a page shows blank or a spinner, add `--console` to print its exceptions and failed requests. `--click` is a real mouse click, so it opens a Radix UI dropdown/menu trigger (those open on pointerdown, not plain `click`); `--press <key>` sends a named key (Enter, Escape, ArrowDown, …), repeatable and ordered with `--click`, for navigating a menu once it's open. `--type <text>` types into the focused field (`--click` it first). `--local-storage key=value` (repeatable) sets window.localStorage before the page's own scripts run, to skip a first-run UI (a welcome tour, a cookie banner) that renders over every page. Never launch a browser yourself: chrome-devtools-mcp, playwright-mcp, @playwright/mcp, Playwright browser launches outside tests and puppeteer are banned. orca-shot is the only way to look at a page. Orca kills any other browser in an agent's scope and flags the workstream. Run Playwright e2e tests only in the test queue's e2e slot (`orca-run --kind e2e -- <command>`). Screenshots are optional: commit and push your work FIRST, then take one only if it helps; if it times out or the queue is busy, give up and move on rather than retrying. For a UI change, list each before/after shot line in your Verification on its own line as shot: <path>, with no backticks around it, so the chat attaches the image. To run Orca itself for a screenshot, use `scripts/preview-orca.sh` (a read-only preview bridge) — never start `server/index.ts` or `bun run dev` directly: a full bridge left running from a worktree acts on the shared database with stale code. If the repo deploys a remote PR preview, take the final screenshots from that preview: commit and push first, then run `orca-shot --preview [/path] [--pr N] [the same flags]` with a Bash timeout of 10 minutes (it waits for the deploy of your pushed head commit and signs in). Use a local stack only to debug, never for the final screenshots. If it says there is no open PR, do not open one: say in Remaining that the preview screenshots wait on a PR, and the orchestrator opens a draft PR early and asks you for them. If it says the repo has no remotePreview, shoot a URL as above. " + CHAT_IMAGES;
 
 // A headless run narrates almost nothing by default: one real run produced 11 text blocks against 97
 // tool calls, so the chat showed a list of commands and nothing about why. Claude's own reasoning is
@@ -3632,6 +3632,36 @@ export function headerUsage(u: UsageReading | null, now = Date.now()): HeaderUsa
   return { pct: row.pct, tooltip: head.subtitle ? `${row.label} · ${head.subtitle}` : row.label };
 }
 
+/** The top bar's per-account row (desktop; a phone keeps the one `headerUsage` chip): one chip per
+ *  hydra login, from the SAME `usageGroups` login groups the Usage card lists. Each chip is the
+ *  login's current window — the 5-hour one, else weekly for a login with no 5-hour limit — and its
+ *  hover text names the window, the reset and hydra's state. `muted` when hydra does not route to
+ *  the login (disabled, signed out, no reading) or its token is stale (the reading may be old).
+ *  Empty with no hydra: the header then shows the aggregate chip alone. */
+export type HeaderAccount = { name: string; pct: number | null; muted: boolean; tip: string };
+export function headerAccounts(u: UsageReading | null, now = Date.now()): HeaderAccount[] {
+  return usageGroups(u, now).filter((g) => g.key.startsWith("login:") && g.name).map((g) => {
+    const row = g.rows.find((r) => r.key.endsWith(":fiveHour") && !r.noLimit) ?? g.rows.find((r) => r.key.endsWith(":sevenDay"));
+    const reset = row ? (row.resetsIn ? `resets in ${row.resetsIn}` : row.resetNote) : undefined;
+    const status = g.state ? loginStatus(g.state) : null;
+    const tip = [g.name, row ? `${row.label} ${row.pct}%` : "no usage reading", reset, status?.detail].filter(Boolean).join(" · ");
+    return { name: g.name!, pct: row ? row.pct : null, muted: Boolean(g.dim || g.state?.startsWith("token stale")), tip };
+  });
+}
+
+/** Whether the top bar shows the per-account chips (true) or the aggregate chip (false), from the
+ *  header's real widths, not a viewport breakpoint. `crowded`: a text in the header truncates (a long
+ *  breadcrumb, a docked panel) or the header overflows. `slack`: the free space the right group's
+ *  `ml-auto` takes now. `fullW` / `aggW`: the chip row's and the aggregate chip's widths. Shown chips
+ *  collapse once the header is crowded; the aggregate chip expands only when the row fits with a
+ *  margin to spare, so the two never flap at the edge. */
+export const USAGE_FIT_MARGIN_PX = 16;
+export function usageChipsFit(m: { expanded: boolean; crowded: boolean; slack: number; fullW: number; aggW: number }): boolean {
+  if (m.crowded) return false;
+  if (m.expanded) return true;
+  return m.slack >= m.fullW - m.aggW + USAGE_FIT_MARGIN_PX;
+}
+
 /** Usage zone by how much of an allowance is burned: fine, caution (≥75%), the red zone (≥90%). */
 export const usageZone = (pct: number): "ok" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok");
 
@@ -5291,11 +5321,13 @@ export function listContinuation(value: string, start: number, end: number): { t
  *  bridge has no live run, the transcript stays). Undefined while nothing finished. The first
  *  readable line only (`firstLine`), so markdown never leaks into a row. */
 export function agentReportLine(row: {
-  agentStatus?: string; agentError?: string; agentOutcome?: { outcome: string }; agentResult?: string;
-  transcript?: { finishedAt?: number; response?: string; structured?: { outcome: string } }[];
+  agentStatus?: string; agentError?: string; agentOutcome?: { outcome: string; summary?: { how?: string } }; agentResult?: string;
+  transcript?: { finishedAt?: number; response?: string; structured?: { outcome: string; summary?: { how?: string } } }[];
 }, max = 140): { text: string; error: boolean } | undefined {
   if (row.agentStatus === "error" && row.agentError?.trim()) return { text: firstLine(row.agentError, max), error: true };
   const turn = row.transcript?.slice().reverse().find((t) => t.finishedAt);
-  const text = firstLine(row.agentOutcome?.outcome || row.agentResult || turn?.structured?.outcome || turn?.response || "", max);
+  // A report that opens with What / Why / How (OUTCOME_CONTRACT) says what changed on its How line.
+  const said = (o?: { outcome: string; summary?: { how?: string } }) => o?.summary?.how || o?.outcome;
+  const text = firstLine(said(row.agentOutcome) || row.agentResult || said(turn?.structured) || turn?.response || "", max);
   return text ? { text, error: false } : undefined;
 }

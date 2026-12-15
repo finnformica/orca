@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--right-click <sel>]
 //  [--long-press <sel> [--ms <n>]] [--press <key>] [--type <text>] [--hover <sel>] [--scroll <y|sel>]
-//  [--wait <ms>] [--full-page] [--label before|after] [--out <file>] [--timeout <seconds>] [--console]`
+//  [--wait <ms>] [--full-page] [--local-storage key=value] [--label before|after] [--out <file>]
+//  [--timeout <seconds>] [--console]`
 // — the ONLY way a worker takes a screenshot. It asks the bridge's capped, one-at-a-time browser
 // (server/screenshot.ts) and prints the PNG's path as `shot: <path>`; never start a browser
 // yourself. --click/--right-click/--long-press/--press/--hover/--scroll/--wait run in the order
@@ -11,6 +12,10 @@
 // holds a touch down on the selector for --ms milliseconds (default 600) then releases, for a
 // phone's own long-press sheet; --press sends a named key (repeatable — e.g. `--click
 // '[data-trigger]' --press ArrowDown --press Enter` to open a menu and pick an item).
+//
+// --local-storage key=value (repeatable) sets window.localStorage for the target's origin before
+// the page's own scripts run — a shot can then skip a first-run UI (a welcome tour, a cookie
+// banner) that renders over every page and no click step can get past.
 //
 // The bridge streams one JSON line per queue update while this job waits its turn (several workers
 // can be shooting at once, and the bridge runs exactly one browser box-wide) — printed to stderr as
@@ -32,6 +37,7 @@ const body: Record<string, unknown> = { steps: [] as unknown[] };
 const steps = body.steps as unknown[];
 let out: string | undefined;
 let timeoutS: number | undefined;
+let localStoragePairs: Record<string, string> | undefined;
 const value = (i: number, name: string) => {
   const v = argv[i + 1];
   if (v === undefined) { console.error(`orca-shot: ${name} needs a value`); process.exit(2); }
@@ -63,10 +69,17 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--hover") steps.push({ hover: value(i++, a) });
   else if (a === "--scroll") { const v = value(i++, a); steps.push({ scroll: /^\d+$/.test(v) ? Number(v) : v }); }
   else if (a === "--wait") steps.push({ wait: Number(value(i++, a)) });
-  else if (a === "-h" || a === "--help") { console.log("usage: orca-shot <url> [--viewport WxH] [--dark] [--wait-for sel] [--click sel] [--right-click sel] [--long-press sel] [--ms n] [--press key] [--type text] [--hover sel] [--scroll y|sel] [--wait ms] [--full-page] [--label name] [--out file] [--timeout seconds] [--console]\n       orca-shot --preview [/path] [--pr N] [the same flags]\n  --preview shoots the repo's remote PR preview (push first; it waits for the deploy and signs in)\n  --console prints the page's exceptions, console errors and failed requests\n  --click is a real mouse click (opens Radix UI menus/triggers, which open on pointerdown)\n  --right-click fires a real contextmenu event at the selector, for a desktop context menu\n  --long-press holds a touch down on the selector for --ms milliseconds (default 600), then releases\n  --press sends a named key (Enter, Escape, ArrowDown, …), repeatable, ordered with --click\n  --type types text into the focused element (--click the field first)"); process.exit(0); }
+  else if (a === "--local-storage") {
+    const v = value(i++, a);
+    const eq = v.indexOf("=");
+    if (eq < 0) { console.error("orca-shot: --local-storage needs key=value"); process.exit(2); }
+    (localStoragePairs ??= {})[v.slice(0, eq)] = v.slice(eq + 1);
+  }
+  else if (a === "-h" || a === "--help") { console.log("usage: orca-shot <url> [--viewport WxH] [--dark] [--wait-for sel] [--click sel] [--right-click sel] [--long-press sel] [--ms n] [--press key] [--type text] [--hover sel] [--scroll y|sel] [--wait ms] [--full-page] [--local-storage key=value] [--label name] [--out file] [--timeout seconds] [--console]\n       orca-shot --preview [/path] [--pr N] [the same flags]\n  --preview shoots the repo's remote PR preview (push first; it waits for the deploy and signs in)\n  --console prints the page's exceptions, console errors and failed requests\n  --click is a real mouse click (opens Radix UI menus/triggers, which open on pointerdown)\n  --right-click fires a real contextmenu event at the selector, for a desktop context menu\n  --long-press holds a touch down on the selector for --ms milliseconds (default 600), then releases\n  --press sends a named key (Enter, Escape, ArrowDown, …), repeatable, ordered with --click\n  --type types text into the focused element (--click the field first)\n  --local-storage key=value sets window.localStorage before the page's scripts run (repeatable)"); process.exit(0); }
   else if (a.startsWith("--")) { console.error(`orca-shot: unknown flag ${a}`); process.exit(2); }
   else body.url = a;
 }
+if (localStoragePairs) body.localStorage = localStoragePairs;
 if (body.preview) {
   // The positional argument is a path under the preview; the bridge finds the URL.
   body.path = body.url;

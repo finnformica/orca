@@ -2,6 +2,7 @@
 // the API, the shown state a task gets from its PRs, the done rule and the text the verbs print. The
 // store is server/tasks.ts; the tables are server/db.ts step 20261213-task.
 import { sourceText, type TaskSource } from "./taskSource";
+import type { AgentTurn } from "./agent";
 
 export const TASK_KINDS = ["code", "research", "review", "deploy", "ops"] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
@@ -14,6 +15,11 @@ export type TaskShownState = "pending" | "in progress" | "awaiting delivery" | "
 
 /** One agent session linked to a task: a worker's branch, a named agent's row under `@orca`, or an
  *  errand under `@errand` (shared/errands.ts). `chat` is its conversation (`taskAgentChat`). */
+/** One linked agent's newest turns (GET /api/tasks/<id>/reports): the task page's outcome summary. */
+export type TaskAgentTurns = {
+  workstreamId: number; repo: string; branch: string;
+  turns: Pick<AgentTurn, "startedAt" | "finishedAt" | "response" | "structured" | "instruction">[];
+};
 export type TaskAgentLink = { workstreamId: number; repo: string; branch: string; archived: boolean; linkedAt: number; linkedBy: string; chat?: string };
 
 /** The API path of an agent session's conversation: the same `/api/turns` every chat reads. */
@@ -82,15 +88,17 @@ export function parseAgentRef(v: unknown): { name: string } | { repo: string; br
   return repo && branch ? { repo, branch } : undefined;
 }
 
-/** The shown state (docs/design/task-first.md §5): a report delivers; else the PRs decide once none
- *  is open and one merged; a done task with an open PR is awaiting delivery. */
+/** The shown state (docs/design/task-first.md §5): an open linked PR always awaits delivery, even
+ *  with a report (a report cannot deliver a task whose PR is still open); else a report delivers;
+ *  else the PRs decide once none is open and one merged; a done task with an open PR is awaiting
+ *  delivery. */
 export function taskShownState(t: Pick<Task, "status" | "report">, prs: Pick<TaskPrLink, "state">[]): TaskShownState {
-  if (t.report?.trim()) return "done";
   const stored = statusLabel(t.status);
-  if (!prs.length) return stored;
   const states = prs.map((p) => p.state?.toUpperCase());
+  if (states.some((s) => s !== undefined && s !== "MERGED" && s !== "CLOSED")) return t.status === "done" ? "awaiting delivery" : stored;
+  if (t.report?.trim()) return "done";
+  if (!prs.length) return stored;
   if (states.some((s) => s === undefined)) return t.status === "done" ? "checking delivery" : stored;
-  if (states.some((s) => s !== "MERGED" && s !== "CLOSED")) return t.status === "done" ? "awaiting delivery" : stored;
   if (states.includes("MERGED")) return "done";
   return t.status === "done" ? "closed without delivery" : stored;
 }

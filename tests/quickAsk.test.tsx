@@ -206,9 +206,9 @@ test("Q6: a busy orchestrator queues the message — no error, nothing blocked",
   expect(input().value).toBe("");
 });
 
-test("Q3: the indicator pulses on the orchestrator button (never the Ask pill) while it works and lights when it has replied unseen; opening the panel clears it", async () => {
+test("Q3: the indicator pulses on the bottom bar's Orca button (never the Ask pill) while it works and lights when it has replied unseen; opening the panel clears it", async () => {
   await mount("/");
-  const dot = () => $('[data-slot="ask-orchestrator"] [data-slot="orchestrator-activity"]');
+  const dot = () => $('[data-slot="bottom-bar"] [data-slot="orchestrator-activity"]');
   const pillDot = () => $('[data-slot="quick-ask-pill"] [data-slot="orchestrator-activity"]');
   expect(dot()).toBeNull(); // idle, nothing new
   // A wake starts (a `turn` event on the orchestrator's branch; the status now says running).

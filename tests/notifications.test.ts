@@ -29,6 +29,8 @@ describe("decisions (pure)", () => {
 
   test("a finished run → finished; a reply ending in a question → needs input; error / stopped; compact and continued are silent", () => {
     expect(runNotification({ ...base, status: "done", response: "## Outcome\nDone." })).toMatchObject({ kind: "finished", key: "run:run-1:finished", title: "Login form", body: "Done." });
+    // A report with What / Why / How: the body is the How line, what changed.
+    expect(runNotification({ ...base, status: "done", response: "## Outcome\nWhat: login broke.\nWhy: a stale cookie.\nHow: cleared the cookie." })!.body).toBe("cleared the cookie.");
     const asked = runNotification({ ...base, status: "done", outcome: { outcome: "Built it.\nShould I also migrate the old rows?", verification: [], decisions: [], remaining: [], commits: [] } });
     expect(asked).toMatchObject({ kind: "needs_input", body: "Should I also migrate the old rows?" });
     expect(asksForInput({ response: "All done **now?**" })).toBe(true);

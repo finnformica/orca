@@ -1,6 +1,6 @@
-// Opening the orchestrator focuses its composer on EVERY path — the top-bar button, the O key, the
-// quick-ask box's Open chat, a notification's Open (openOrchestrator outside React), a reopen of the
-// already-mounted panel, and the routed page on a phone — and typing straight after opening never
+// Opening the orchestrator focuses its composer on EVERY path — the O key, the quick-ask box's Open
+// chat, a notification's Open (openOrchestrator outside React), a reopen of the already-mounted
+// panel, and the routed page on a phone — and typing straight after opening never
 // scrambles: keys that arrive before focus are held and forwarded in order, and a box the user is
 // already typing in keeps its caret ("Sometimes" once came out "ometimesS").
 import { afterEach, beforeAll, expect, test } from "bun:test";
@@ -65,10 +65,6 @@ const closePanel = async () => { await act(async () => { getDefaultStore().set(o
 
 test("F1: every desktop open path leaves the composer focused", async () => {
   await mount("/");
-  // The top bar's button.
-  await click($('[data-slot="ask-orchestrator"]')!);
-  expect(document.activeElement).toBe(composer());
-  await closePanel();
   // The O key, from the page (the panel is already mounted, slid out: a reopen must focus too).
   await act(async () => { key("o", document.body); await flush(); await flush(); });
   expect($('[data-slot="orchestrator-panel"]')!.dataset.state).toBe("open");
@@ -154,12 +150,15 @@ test("F5: O opens, Esc closes, and O opens again at once — focus leaves the cl
   await act(async () => { key("o"); await flush(); await flush(); });
   expect(panel().dataset.state).toBe("open");
   expect(document.activeElement).toBe(composer());
-  // A button opener still gets focus back.
+  // A button opener still gets focus back (any opener: a notification's Open, the palette's entry).
   await act(async () => { key("Escape", composer()!); await flush(); await flush(); });
-  const ask = $('[data-slot="ask-orchestrator"]')!;
+  const ask = document.createElement("button");
+  ask.onclick = () => openOrchestrator();
+  document.body.appendChild(ask);
   ask.focus();
   await click(ask);
   await act(async () => { key("Escape", composer()!); await flush(); await flush(); });
   expect(document.activeElement).toBe(ask);
+  ask.remove();
   delete (document.body as { focus?: unknown }).focus;
 });

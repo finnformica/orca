@@ -1326,10 +1326,13 @@ task with an open PR is "awaiting delivery". `orca task done` needs a delivery r
 link the worker. A task's PRs include the PRs of its live agents' branches (open, or settled after
 the task was made). `task list|show` read (ask); other subcommands need work.
 **The Tasks page is the home page** (`/`, `views/Tasks.tsx`, rules pure in `lib/taskView.ts`; the
-Overview moved to `/overview`, `G O`; Tasks is `G T`). One row per task: shown state, kind, owner,
-agents (each opens its chat: a worker's agent page Chat tab, a named agent's tab in the orchestrator's
-panel, and a session with no board row — an errand, a closed worker — its turns in the conversation
-modal, whose composer refuses and points to the orchestrator) and PRs (number to GitHub, state, the board's CI chip). Filters (status = shown state, kind,
+Overview moved to `/overview`, `G O`; Tasks is `G T`). One short row per task (Finn found it cluttered):
+the title, ONE status (`taskStatus`: the shown state, or the live worker's state while in progress), the
+PRs (number to GitHub, state, the board's CI chip, +/-) and the workers' last reports. Agents, kind, owner
+and the source message are on the task's page: each agent opens its chat (a worker's agent page Chat tab,
+a named agent's tab in the orchestrator's panel, and a session with no board row — an errand, a closed
+worker — its turns in the conversation modal, whose composer refuses and points to the orchestrator), and
+each PR's diff is the agent page's `FilesChanged` (the first PR open, the rest behind Show diff). Filters (status = shown state, kind,
 repo, owner) and Show done live in the URL; finished = shown `done` or `closed without delivery`, so a
 done task that awaits its PR still shows. It reads open tasks AND `status=done` (two reads, so old
 done tasks never push an open one past the server's limit), every 10 s and whenever the board's rows
@@ -1687,7 +1690,9 @@ busy rule. Otherwise `git pull --ff-only`, then `bun install --frozen-lockfile` 
 `bun.lock` changed between the old and new HEAD (a PR that adds a dependency, like #192's
 @radix-ui/react-hover-card, would otherwise build against stale `node_modules` and fail with a
 Rollup unresolved-import error while the box silently kept serving the old build), then `bun run
-build`, and only on a successful build the restart, then poll `/api/config` until it's back.
+build`, then `hydra update` (hydra is its own checkout and nothing else updates it on a headless
+box; a failure logs one line and never blocks the deploy; no restart needed, hydra is read at each
+launch), and only on a successful build the restart, then poll `/api/config` until it's back.
 **The restart has no gap (2026-10-23):** the unit is a template with two slots (`deploy/orca@.service`,
 `orca@a` / `orca@b`, one enabled at a time) and the bridge listens with `SO_REUSEPORT`
 (`ORCA_REUSE_PORT=1` in the box's `.env`; `reusePort` on `Bun.serve`, off by default so a laptop's

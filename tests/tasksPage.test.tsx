@@ -15,7 +15,8 @@ import { App } from "@/App";
 import { navigate } from "@/lib/route";
 import { addNewOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { endTypeahead } from "@/lib/orchestratorOpen";
-import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prsBesideAgents, taskFacets, taskFinished, taskQueryString, tasksByAgent } from "@/lib/taskView";
+import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, mainReport, maintenanceRun, newestReport, parseTaskQuery, prsBesideAgents, readableLines, taskFacets, taskFinished, taskPrs, taskQueryString, taskStatus, taskSummary, taskWhat, tasksByAgent } from "@/lib/taskView";
+import { OUTCOME_CONTRACT, outcomeSummary, parseAgentOutcome } from "../shared/agent";
 import { agentReportLine } from "@/workstream";
 import type { TaskView } from "../shared/tasks";
 
@@ -104,6 +105,23 @@ describe("tasks and agents, both ways (pure)", () => {
     expect(prsBesideAgents(t, [])).toEqual(t.prs); // no board row: every PR stays a chip
   });
 
+  test("taskStatus: ONE status; a live worker decides it only while the task is in progress, the most urgent one first", () => {
+    const inProgress = { shown: "in progress" as const };
+    expect(taskStatus(inProgress, [])).toEqual({ label: "In progress" });
+    expect(taskStatus(inProgress, ["neutral"])).toEqual({ label: "In progress" }); // an idle worker adds nothing
+    expect(taskStatus(inProgress, ["running"])).toEqual({ label: "Running", tone: "running" });
+    expect(taskStatus(inProgress, ["running", "failed", "attention"])).toEqual({ label: "Error", tone: "failed" });
+    expect(taskStatus({ shown: "awaiting delivery" }, ["running"])).toEqual({ label: "Awaiting delivery" });
+    expect(taskStatus({ shown: "done" }, [])).toEqual({ label: "Done" });
+  });
+
+  test("taskPrs: the linked PRs, then a live worker's PR the task does not list yet, each once", () => {
+    const t = { agents: [{ repo: "r", branch: "feat-a" }, { repo: "r", branch: "feat-b" }], prs: [{ repo: "r", number: 4, via: "branch" as const }] };
+    const rows = [{ repo: "r", branch: "feat-a", prNumber: 4 }, { repo: "r", branch: "feat-b", prNumber: 7, prUrl: "https://x/7", title: "B", lane: "DONE" }];
+    expect(taskPrs(t, rows)).toEqual([{ repo: "r", number: 4, via: "branch" }, { repo: "r", number: 7, url: "https://x/7", title: "B", branch: "feat-b", state: "MERGED", via: "branch" }]);
+    expect(taskPrs(t, [])).toEqual(t.prs);
+  });
+
   test("agentReportLine: an error first, else the outcome's first readable line, else the raw result; nothing before a run ends", () => {
     expect(agentReportLine({})).toBeUndefined();
     expect(agentReportLine({ agentOutcome: { outcome: "## Fixed\n**Safari** login works." } })).toEqual({ text: "Fixed", error: false });
@@ -115,6 +133,88 @@ describe("tasks and agents, both ways (pure)", () => {
     expect(agentReportLine({ transcript })).toEqual({ text: "Merged the fix.", error: false });
     expect(agentReportLine({ transcript: [{ finishedAt: 1, response: "Opened PR 12." }] })).toEqual({ text: "Opened PR 12.", error: false });
     expect(agentReportLine({ transcript: [{ response: "▋ working" }] })).toBeUndefined(); // not finished
+    // A report that opens with What / Why / How says what changed on its How line.
+    const fix = parseAgentOutcome("## Outcome\n- What: login broke.\n- Why: a stale cookie.\n- How: cleared it in PR 12.\nMore text.")!;
+    expect(agentReportLine({ agentOutcome: fix })).toEqual({ text: "cleared it in PR 12.", error: false });
+  });
+
+  test("the report format asks for What / Why / How, and the parser reads them (bullet, bold, a wrapped line)", () => {
+    expect(OUTCOME_CONTRACT).toMatch(/^What: .*\nWhy: .*\nHow: /m);
+    const o = parseAgentOutcome([
+      "## Outcome", "- **What:** The task page had no summary.", "- **Why**: nobody asked the worker for a cause.",
+      "- How: added the lines", "  and a card on the page.", "The rest of the outcome.", "## Commits", "- abc123 Add it",
+    ].join("\n"))!;
+    expect(o.summary).toEqual({ what: "The task page had no summary.", why: "nobody asked the worker for a cause.", how: "added the lines and a card on the page." });
+    expect(o.outcome).toContain("The rest of the outcome.");
+    // An old report has none: no summary field at all.
+    expect(parseAgentOutcome("## Outcome\nFixed it.")!.summary).toBeUndefined();
+    expect(outcomeSummary("What happened is unclear.")).toBeUndefined(); // "What" with no colon is prose
+  });
+
+  test("taskSummary: the task report first, else the worker's main-change run; What falls back to the task", () => {
+    const fixed = parseAgentOutcome("## Outcome\nWhat: CI red.\nWhy: a flaky test.\nHow: fixed the wait.\n## Decisions\n- Kept the timeout.\n## Remaining\n- None")!;
+    const done = { shown: "done" as const, title: "Fix CI", text: "The build is red on main." };
+    const rep = (label: string, at: number, outcome?: typeof fixed, response?: string) =>
+      ({ label, at, running: false, outcome, response, main: { at, outcome, response, commits: true } });
+    const sum = taskSummary(done, [rep("old", 1, undefined, "Earlier try."), rep("fix-ci", 2, fixed)], false)!;
+    expect(sum).toMatchObject({ what: "CI red.", why: "a flaky test.", how: "fixed the wait." });
+    expect(sum.full.map((f) => f.label)).toEqual(["fix-ci", "old"]); // newest first
+    expect(sum.full[0]!.body).toContain("**Decisions**\n- Kept the timeout.");
+    // The task's own report wins, line by line.
+    expect(taskSummary({ ...done, report: "What: a.\nHow: c." }, [rep("w", 2, fixed)], false)).toMatchObject({ what: "a.", why: "a flaky test.", how: "c." });
+    // An old report: What is the task, How its first two readable lines, markdown marks off.
+    expect(taskSummary({ ...done, report: "## Done\n- **Moved** the job.\n```\ncode\n```\n> Checked it.\nMore." }, [], false))
+      .toMatchObject({ what: "Fix CI: The build is red on main.", why: undefined, how: "Done Moved the job." });
+    // While a worker of an open task runs there is no summary; idle, there is. Nothing to read: none.
+    const open = { shown: "in progress" as const };
+    expect(taskSummary(open, [rep("w", 2, fixed)], true)).toBeUndefined();
+    expect(taskSummary(open, [{ ...rep("w", 2, fixed), running: true }], false)).toBeUndefined();
+    expect(taskSummary(open, [rep("w", 2, fixed)], false)?.how).toBe("fixed the wait.");
+    expect(taskSummary({ shown: "awaiting delivery" }, [{ ...rep("w", 2, fixed), running: true }], false)?.what).toBe("CI red.");
+    expect(taskSummary(done, [], false)).toBeUndefined();
+    expect(readableLines("a\n\nb", 1)).toEqual(["a"]);
+    // The task's What is its title and first sentence when short, else the title, so Why and How still show.
+    expect(taskWhat({ title: "Cache", text: "Add a cache. Then more words." })).toBe("Cache: Add a cache.");
+    expect(taskWhat({ title: "Cache", text: "x".repeat(300) })).toBe("Cache");
+    expect(taskWhat({ title: "Cache", text: "Cache" })).toBe("Cache");
+    expect(taskWhat({ text: "y".repeat(300) })).toHaveLength(100);
+  });
+
+  test("a task whose last run is a CI fix: the summary is the main change, not the fix", () => {
+    const main = "## Outcome\nWhat: no cache.\nWhy: every read hit the database.\nHow: added a read cache in PR 31.\n## Commits\n- abc123 Add the cache";
+    const lint = "## Outcome\nWhat: lint failed.\nWhy: an unused import.\nHow: removed it.\n## Commits\n- def456 Fix lint";
+    const shot = "## Outcome\nWhat: screenshots.\nHow: took two.\n## Commits\n- None";
+    const turn = (instruction: string, response: string, at: number) => ({ instruction, response, structured: parseAgentOutcome(response), startedAt: at - 1, finishedAt: at });
+    const turns = [
+      turn("Fix CI: the cache reads are too slow.", main, 2), // the brief: always the main change, even when it says "fix CI"
+      turn("Address the PR: conflicts, CI, review", lint, 4),
+      turn("The repo's check command failed after your last commit. Output: …", lint, 5),
+      turn("Fix the lint errors on the PR.", lint, 6),
+      turn("Take screenshots of the page with orca-shot.", shot, 7),
+    ];
+    expect(turns.map(maintenanceRun)).toEqual([true, true, true, true, true]); // by its text alone the brief reads as a fix too
+    expect(mainReport(turns)).toMatchObject({ at: 2, commits: true });
+    const rep = newestReport("cache", turns)!;
+    expect(rep.at).toBe(7); // the newest run is still the agent's last report
+    const sum = taskSummary({ shown: "done", title: "Cache reads" }, [rep], false)!;
+    expect(sum).toMatchObject({ what: "no cache.", why: "every read hit the database.", how: "added a read cache in PR 31." });
+    expect(sum.full.map((f) => f.label)).toEqual(["cache · main change", "cache"]);
+    // A later run that changes the approach and commits wins over the brief.
+    const redo = turn("Use an LRU cache instead.", main.replace("a read cache", "an LRU cache"), 8);
+    expect(taskSummary({ shown: "done" }, [newestReport("cache", [...turns, redo])!], false)!.how).toBe("added an LRU cache in PR 31.");
+    // A later run with no commit does not replace a run that committed.
+    const talk = turn("Why did you pick a TTL of 60 s?", "## Outcome\nWhat: a question.\nHow: answered it.\n## Commits\n- None", 9);
+    expect(mainReport([...turns, talk])).toMatchObject({ at: 2 });
+    // Only fix runs after the brief and the brief has no text: no main run, What from the task.
+    expect(mainReport([turn("Fix CI.", "", 1), turn("Fix CI.", lint, 2)])).toBeUndefined();
+    expect(taskSummary({ shown: "done", title: "Cache reads" }, [newestReport("w", [turn("Go.", "", 1), turn("Fix CI.", lint, 2)])!], false))
+      .toMatchObject({ what: "Cache reads", why: undefined, how: undefined });
+  });
+
+  test("newestReport: the newest finished turn with text; running while the newest turn is open", () => {
+    const turns = [{ finishedAt: 5, response: "Done." }, { finishedAt: 6, response: "" }, { response: "" }];
+    expect(newestReport("w", turns)).toEqual({ label: "w", at: 5, running: true, outcome: undefined, response: "Done.", main: { at: 5, outcome: undefined, response: "Done.", commits: false } });
+    expect(newestReport("w", [])).toBeUndefined();
   });
 });
 
@@ -159,10 +259,14 @@ const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) =
   await flush();
 });
 const rows = () => all("task-row");
+const DIFF = [
+  "diff --git a/web/src/a.ts b/web/src/a.ts", "index 1..2 100644", "--- a/web/src/a.ts", "+++ b/web/src/a.ts",
+  "@@ -1,2 +1,3 @@", " keep", "-old", "+new", "+more", "",
+].join("\n");
 
 function seed() {
   apiFake.agentsData = [{ branch: "feat-ci", worktreePath: "/wt/feat-ci", agentStatus: "running", agentResult: "Fixed the Safari login.\nTwo commits." }];
-  apiFake.prsData = [{ number: 8, title: "feat", branch: "feat-ci", url: "https://x/8", state: "OPEN", isDraft: false, ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false, previewUrl: "https://preview/8" }];
+  apiFake.prsData = [{ number: 8, title: "feat", branch: "feat-ci", url: "https://x/8", state: "OPEN", isDraft: false, ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false, previewUrl: "https://preview/8", additions: 12, deletions: 3 }];
   apiFake.enrichmentData.set("r::feat-ci", { mergeWhenGreen: { by: "orchestrator", at: NOW } });
   apiFake.tasksData = [
     task({
@@ -179,7 +283,7 @@ function seed() {
 }
 
 describe("the Tasks page", () => {
-  test("is the home page: rows with state, kind, owner, agents and PRs; done hidden until Show done", async () => {
+  test("is the home page: short rows with ONE status, the PRs with their size and the last report; done hidden until Show done", async () => {
     seed();
     await open("/");
     expect(one("tasks-page")).toBeDefined();
@@ -187,23 +291,27 @@ describe("the Tasks page", () => {
     expect(rows().map((r) => r.dataset.task)).toEqual(["1", "2"]); // in progress first; done is hidden
     const first = rows()[0]!;
     expect(one("task-title", first)!.textContent).toBe("Fix the login");
-    expect(one("task-state", first)!.textContent).toBe("in progress");
-    expect(one("task-kind", first)!.textContent).toBe("code");
-    expect(one("task-owner", first)!.textContent).toContain("owner");
-    // A named agent stays a link in the meta line; the worker on the board gets its own line.
-    expect(all("task-agent", first).map((a) => a.dataset.path ?? a.dataset.agent)).toEqual(["research", "/r/prs/8/chat"]);
-    // That line is the Agents row's parts (AgentSignals): live state, PR state + number, the merge
-    // mark, CI, the preview link and the last report. Its PR is not listed again as a chip.
-    const line = one("agent-signals", first)!;
-    expect(one("task-agent", line)!.dataset.path).toBe("/r/prs/8/chat");
-    expect(one("run-spinner", line)).toBeDefined();
-    expect(one("state-pill", line)!.textContent).toBe("In review");
-    expect(one("pr-link", line)!.getAttribute("href")).toBe("https://x/8");
-    expect(one("merge-mark", line)!.textContent).toBe("Merge when green");
-    expect(one("ci-chip", line)!.dataset.status).toBe("failing");
-    expect(one("pr-preview-inline", line)!.getAttribute("href")).toBe("https://preview/8");
-    expect(one("report-line", line)!.textContent).toBe("Fixed the Safari login.");
-    expect(one("task-pr", first)).toBeUndefined();
+    // ONE status: the task is in progress and its worker runs, so the row says Running (a spinner),
+    // never an "in progress" chip beside the worker's own state.
+    const state = one("task-state", first)!;
+    expect(state.textContent).toBe("Running");
+    expect(state.dataset.shown).toBe("in progress");
+    expect(one("run-spinner", state)).toBeDefined();
+    expect(all("run-spinner", first)).toHaveLength(1);
+    expect(all("status-trigger", first)).toHaveLength(1);
+    // No clutter: no agent chips, kind, owner or "From your message" on the row.
+    for (const slot of ["task-agent", "task-kind", "task-owner", "task-source", "agent-signals"]) expect(one(slot, first)).toBeUndefined();
+    // The PR: the board's parts (state pill, merge mark, CI, preview link) and its size.
+    const pr = one("task-pr", first)!;
+    expect(pr.querySelector("a")!.getAttribute("href")).toBe("https://x/8");
+    expect(one("state-pill", pr)!.textContent).toBe("In review");
+    expect(one("merge-mark", pr)!.textContent).toBe("Merge when green");
+    expect(one("ci-chip", pr)!.dataset.status).toBe("failing");
+    expect(one("pr-preview-inline", pr)!.getAttribute("href")).toBe("https://preview/8");
+    expect(one("task-diff-stat", pr)!.textContent).toBe("+12−3");
+    expect(one("report-line", first)!.textContent).toBe("Fixed the Safari login.");
+    // A task with no worker keeps its shown state.
+    expect(one("task-state", rows()[1]!)!.textContent).toBe("Pending");
     // Show done: the finished task joins, and the URL says so.
     await click(one("task-show-done")!.querySelector<HTMLElement>('[data-slot="switch"]')!);
     expect(location.search).toBe("?done=1");
@@ -220,19 +328,19 @@ describe("the Tasks page", () => {
     await waitFor(() => rows().length === 0 && one("task-list")!.textContent!.includes("No task matches this view."));
   });
 
-  test("an agent link opens that agent's chat and never the task; a named agent opens its tab", async () => {
+  test("on a task's page, an agent link opens that agent's chat; a named agent opens its tab", async () => {
     seed();
-    await open("/");
-    await waitFor(() => rows().length === 2);
-    const [named, worker] = all("task-agent", rows()[0]!);
+    await open("/tasks/1");
+    await waitFor(() => all("task-agent", one("task-agent-list") ?? document.body).length === 2);
+    const [worker, named] = all("task-agent", one("task-agent-list"));
     await click(named!);
     expect(getDefaultStore().get(orchestratorTabAtom)).toBe("research");
-    expect(location.pathname).not.toBe("/tasks/1"); // the row under the link did not open
+    expect(location.pathname).toBe("/tasks/1");
     await click(worker!);
     expect(location.pathname).toBe("/r/prs/8/chat");
   });
 
-  test("a task with a source shows 'From your message', linked to the orchestrator chat, which scrolls to the turn", async () => {
+  test("a task's page with a source shows 'From your message', linked to the orchestrator chat, which scrolls to the turn; the row does not", async () => {
     const now = Date.now();
     apiFake.tasksData = [task({
       id: 5, title: "Fix the flaky test",
@@ -243,11 +351,12 @@ describe("the Tasks page", () => {
     HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { scrolled.push(this.dataset.runId ?? ""); };
     await open("/");
     await waitFor(() => rows().length === 1);
-    const link = one("task-source", rows()[0]!)!;
+    expect(one("task-source", rows()[0]!)).toBeUndefined();
+    await click(rows()[0]!);
+    const link = await waitFor(() => one("task-source"));
     expect(link.textContent).toBe("From your message");
     expect(link.getAttribute("href")).toBe("/orchestrator?agent=chief&turn=wake-1&message=12");
     await click(link);
-    // The row under the link never opens: only the orchestrator chat does.
     expect(location.pathname).toBe("/orchestrator");
     expect(location.search).toBe("?agent=chief&turn=wake-1&message=12");
     await waitFor(() => one("orchestrator-page"));
@@ -256,9 +365,9 @@ describe("the Tasks page", () => {
 
   test("a task with no source shows no 'From your message' link", async () => {
     seed();
-    await open("/");
-    await waitFor(() => rows().length === 2);
-    expect(one("task-source", rows()[0]!)).toBeUndefined();
+    await open("/tasks/1");
+    await waitFor(() => one("task-heading")?.textContent?.includes("Fix the login"));
+    expect(one("task-source")).toBeUndefined();
   });
 
   test("an errand (no board row) opens its recorded turns in the conversation modal, not a dead page", async () => {
@@ -266,13 +375,12 @@ describe("the Tasks page", () => {
       id: 4, title: "Check the deploy", kind: "deploy", status: "in_progress", shown: "in progress",
       agents: [{ workstreamId: 12, repo: "@errand", branch: "t4", archived: false, linkedAt: NOW, linkedBy: "agent" }],
     })];
-    await open("/");
-    await waitFor(() => rows().length === 1);
-    const link = one("task-agent", rows()[0]!)!;
+    await open("/tasks/4");
+    const link = await waitFor(() => one("task-agent", one("task-agent-list") ?? document.body));
     expect(link.dataset.chat).toBe("@errand/t4");
     expect(link.textContent).toContain("errand t4");
     await click(link);
-    expect(location.pathname).toBe("/"); // no navigation: neither the task nor an agent page
+    expect(location.pathname).toBe("/tasks/4"); // no navigation: the agent has no page
     const dialog = await waitFor(() => document.querySelector<HTMLDialogElement>("dialog[open]"));
     expect(dialog.textContent).toContain("errand t4");
     // ✕ closes the modal: no open <dialog> is left behind for the next test file.
@@ -307,7 +415,7 @@ describe("a task's page", () => {
     expect((one("task-done-confirm") as HTMLButtonElement).disabled).toBe(false);
     await click(one("task-done-confirm")!);
     expect(apiFake.taskCalls).toContainEqual(["update", { id: 2, status: "done", noPr: true }]);
-    await waitFor(() => one("task-state")?.textContent === "done");
+    await waitFor(() => one("task-state")?.textContent === "Done");
     expect(one("task-reopen")).toBeDefined();
   });
 
@@ -372,6 +480,65 @@ describe("a task's page", () => {
     await open("/tasks/2");
     await waitFor(() => one("task-heading")?.textContent?.includes("Read the logs"));
     expect(one("task-decisions")).toBeUndefined();
+  });
+
+  test("a task with a PR shows its diff: the first PR opens with the page in the agent page's Files changed view", async () => {
+    seed();
+    apiFake.diffText = DIFF;
+    await open("/tasks/1");
+    const changes = await waitFor(() => one("task-changes"));
+    expect(changes.dataset.pr).toBe("r#8");
+    expect(changes.textContent).toContain("Changes in #8");
+    const file = await waitFor(() => one("diff-file", changes));
+    expect(file.dataset.path).toBe("web/src/a.ts");
+    expect(one("diff-toolbar", changes)!.textContent).toContain("+2");
+    expect(one("task-diff-stat", changes)).toBeUndefined(); // the toolbar says the size: never twice
+    // Hide diff folds it back to the heading, which then says the size.
+    await click(one("task-diff-toggle", changes)!);
+    expect(one("diff-file", changes)).toBeUndefined();
+    expect(one("task-diff-stat", changes)!.textContent).toContain("+2−1");
+  });
+
+  test("a done task shows What / Why / How from its reaped worker's last report as one clamped markdown block (not its later lint fix), its PR under it, and the full report on demand", async () => {
+    apiFake.tasksData = [task({
+      id: 6, title: "Fix CI", status: "done", shown: "done", repo: "r",
+      agents: [{ workstreamId: 20, repo: "r", branch: "fix-ci-gone", archived: true, linkedAt: NOW, linkedBy: "agent" }],
+      prs: [{ repo: "r", number: 31, state: "MERGED", url: "https://x/31", title: "Fix CI", via: "link" }],
+    })];
+    const report = "## Outcome\n- What: CI was red on main.\n- Why: a test waited on a fixed timer.\n- How: the test now waits for the event.\n## Decisions\n- Kept the test.";
+    // The last run only fixed lint: the summary stays the main change's.
+    const lint = "## Outcome\n- What: lint failed.\n- Why: an unused import.\n- How: removed it.";
+    apiFake.turnsData.set("r::fix-ci-gone", [
+      { id: "run-1", startedAt: NOW - 10, finishedAt: NOW - 5, instruction: "Make CI wait for the event.", response: report, structured: parseAgentOutcome(report) },
+      { id: "run-2", startedAt: NOW - 4, finishedAt: NOW - 3, instruction: "Address the PR: conflicts, CI, review", response: lint, structured: parseAgentOutcome(lint) },
+    ]);
+    await open("/tasks/6");
+    const card = await waitFor(() => one("task-summary"));
+    const text = one("task-summary-text", card)!;
+    const md = one("markdown", text)!;
+    expect(md.className).toContain("line-clamp-4");
+    expect([...md.querySelectorAll("strong")].map((b) => b.textContent)).toEqual(["What:", "Why:", "How:"]);
+    expect(text.textContent).toContain("CI was red on main.");
+    expect(text.textContent).toContain("a test waited on a fixed timer.");
+    expect(text.textContent).toContain("the test now waits for the event.");
+    expect(text.textContent).not.toContain("lint");
+    expect(one("task-pr", one("task-summary-pr-row", card)!)!.dataset.pr).toBe("r#31");
+    expect(one("task-summary-full", card)).toBeUndefined();
+    await click(one("task-summary-toggle", card)!);
+    expect(one("task-summary-full", card)!.textContent).toContain("Kept the test.");
+    expect(one("task-summary-full", card)!.textContent).toContain("lint failed."); // the full report keeps every run
+    // The summary sits above the request; the columns follow the page's width, not the viewport's.
+    expect(card.compareDocumentPosition(one("task-text")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(one("task-columns")!.className).toContain("@min-[62rem]/page:grid-cols-");
+    expect(one("task-columns")!.className).not.toContain("lg:grid-cols");
+  });
+
+  test("an open task with a running worker shows no summary", async () => {
+    seed();
+    await open("/tasks/1");
+    await waitFor(() => one("task-heading"));
+    await act(async () => { await flush(); });
+    expect(one("task-summary")).toBeUndefined();
   });
 
   test("an unknown task says so", async () => {

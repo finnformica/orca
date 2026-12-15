@@ -6,18 +6,25 @@
 // change. The rules are pure in lib/taskView.ts; the view lives in the URL, so a filtered view is a link.
 // A linked agent with a board row is drawn with the Agents rows' own parts (AgentParts.tsx): its live
 // state, its PR's state, merge mark, CI and preview link, and its last report.
-import { useId, useState, type MouseEvent, type ReactNode } from "react";
+// A row stays short (Finn: it was cluttered): the title, ONE status (`taskStatus`: the shown state, or
+// the live worker's state while it is in progress), the PRs with their +/- and the workers' last
+// reports. Agents, kind, owner and the source message are on the task's page. There each PR's diff is
+// the agent page's own Files changed view (FilesChanged.tsx), on the same query cache entry.
+import { useId, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { getDefaultStore } from "jotai";
-import { ChevronDown, GitPullRequest, ListTodo, MessageSquare, Plus, Quote, X } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, GitPullRequest, ListTodo, Loader2, MessageSquare, Plus, Quote, X } from "lucide-react";
 import { api } from "../api";
 import { useWorkstreams, type Row } from "../store";
 import { TerminalDialog } from "@/components/Terminal";
-import { ago } from "../workstream";
-import { statusLabel, type TaskAgentLink, type TaskPrLink, type TaskView } from "../../../shared/tasks";
+import { agentReportLine, ago, rowTone } from "../workstream";
+import { diffTotals, parseDiff } from "../diff";
+import { statusLabel, type TaskAgentLink, type TaskPrLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { agentSide, sideLabel } from "../../../shared/rooms";
+import { AGENTS_REPO } from "../../../shared/integrations";
 import {
-  EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prStateLabel, prsBesideAgents, shownTone,
-  taskFacets, taskPath, taskQueryString, taskRef, type TaskQuery,
+  EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prStateLabel,
+  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery, type TaskSummary,
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
@@ -26,11 +33,15 @@ import { openAgentChat } from "@/lib/orchestratorOpen";
 import { notifyLocal } from "@/lib/notificationStore";
 import { navigate, useSearch } from "@/lib/route";
 import { cn } from "@/lib/utils";
-import { Empty, Pill, RepoBadge, RowSkeleton, VCard } from "@/components/console";
+import { Empty, RepoBadge, RowSkeleton, StatusDot, VCard, type DotTone } from "@/components/console";
 import { AgentPill } from "@/components/AgentPill";
 import { Markdown } from "@/components/Markdown";
 import { CiChip } from "./PrPanels";
-import { AgentSignals, PrSignals } from "./AgentParts";
+import { AgentSignals, PrSignals, ReportLine, TONE_DOT } from "./AgentParts";
+import { FilesChanged } from "./FilesChanged";
+import { StatusHoverCard } from "./StatusCard";
+import { TaskActions, useTaskMenu } from "./TaskActions";
+import { taskActionTargets } from "@/lib/taskActions";
 import { TaskDecisions } from "./TaskDecisions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -70,7 +81,6 @@ export function TasksPage() {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-heading text-2xl font-semibold tracking-tight">Tasks</h1>
-          <p className="text-muted-foreground mt-1 text-sm">The work you asked for, with the agents on it and the PRs that deliver it.</p>
         </div>
         {/* The ONE task entry: the Ask box, a plain composer with attachments. The orchestrator makes the
             task from the message and picks its repo, kind and owner, or asks. */}
@@ -144,42 +154,63 @@ function TaskRow({ t }: { t: TaskView }) {
     if (!e.currentTarget.contains(el) || (el !== e.currentTarget && el.closest(INTERACTIVE))) return;
     open();
   };
-  // A worker on the board gets its own line (AgentSignals); the rest stay links in the meta line.
+  // The agents are on the task's page; here only their last reports.
   const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [{ a, row }] : []; });
-  const others = t.agents.filter((a) => !agentRow(a, rows));
-  const prs = prsBesideAgents(t, rows);
+  const prs = taskPrs(t, rows);
+  // The quick actions of the task's workstreams and PRs (TaskActions.tsx): right-click, or long-press on touch.
+  const menu = useTaskMenu(taskActionTargets(t, rows).length > 0);
   return (
     <div data-slot="task-row" data-task={t.id} data-shown={t.shown} role="link" tabIndex={0} onClick={onClick}
-      onKeyDown={(e) => { if (e.key === "Enter") open(); }}
-      className="hover:bg-accent/40 flex cursor-pointer flex-col gap-1.5 px-4 py-3">
+      onKeyDown={(e) => { if (e.key === "Enter") open(); }} {...menu.handlers}
+      className="hover:bg-accent/40 flex cursor-pointer flex-col gap-1.5 px-4 py-3 [-webkit-touch-callout:none]">
+      <TaskActions t={t} at={menu.at} onClose={menu.close} />
       <div className="flex min-w-0 items-center gap-2">
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{taskRef(t.id)}</span>
         <span className="min-w-0 truncate text-[13px] font-medium" data-slot="task-title">{t.title}</span>
-        {t.repo && <RepoBadge repo={t.repo} />}
-        <span className="ml-auto shrink-0"><Pill tone={shownTone(t.shown)} slot="task-state">{t.shown}</Pill></span>
+        {/* A phone keeps the title: the repo is on the task's page and in the Repo filter. */}
+        {t.repo && <span className="shrink-0 max-md:hidden"><RepoBadge repo={t.repo} /></span>}
+        <span className="ml-auto flex shrink-0 items-center gap-3">
+          <span className="text-muted-foreground text-xs max-md:hidden">updated {ago(t.updatedAt)}</span>
+          <TaskStatus t={t} />
+        </span>
       </div>
-      <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-        <span data-slot="task-kind">{t.kind}</span>
-        <Owner owner={t.owner} />
-        <SourceLink source={t.source} />
-        {others.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-agents">{others.map((a) => <AgentLink key={a.workstreamId} a={a} />)}</span>}
-        {prs.length > 0 && <span className="flex flex-wrap items-center gap-1.5" data-slot="task-prs">{prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}</span>}
-        <span className="ml-auto">updated {ago(t.updatedAt)}</span>
-      </div>
-      {live.length > 0 && (
-        <div className="flex min-w-0 flex-col gap-2 pt-0.5" data-slot="task-agent-lines">
-          {live.map(({ a, row }) => <AgentSignals key={a.workstreamId} row={row} lead={<AgentLink a={a} />} />)}
+      {prs.length > 0 && (
+        <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" data-slot="task-prs">
+          {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
+        </div>
+      )}
+      {live.some(({ row }) => agentReportLine(row)) && (
+        <div className="flex min-w-0 flex-col gap-1" data-slot="task-agent-lines">
+          {live.map(({ a, row }) => <ReportLine key={a.workstreamId} row={row} className="text-xs" />)}
         </div>
       )}
     </div>
   );
 }
 
-/** The owner agent as its pill; no owner = the user. */
-function Owner({ owner }: { owner?: string }) {
-  return owner
-    ? <span className="flex items-center gap-1" data-slot="task-owner">owner <AgentPill name={owner} label={sideLabel(agentSide(owner))} /></span>
-    : <span data-slot="task-owner">owner: you</span>;
+/** A shown state's dot, in the Agents list's tones: work in hand blue, waiting on a PR amber. */
+const SHOWN_DOT: Record<TaskShownState, DotTone> = {
+  "in progress": "queued", "awaiting delivery": "warning", "checking delivery": "warning", pending: "neutral", "closed without delivery": "error", done: "ready",
+};
+
+/** The task's ONE status (`taskStatus`): a dot and a word. While a live worker decides it, it is
+ *  that worker's state (a spinner while it runs) and its hover card says why. */
+function TaskStatus({ t }: { t: TaskView }) {
+  const rows = useWorkstreams();
+  const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [row] : []; });
+  const s = taskStatus(t, live.map((r) => rowTone(r)));
+  const row = s.tone && live.find((r) => rowTone(r) === s.tone);
+  const body = (
+    <>
+      {s.tone === "running" ? <Loader2 data-slot="run-spinner" aria-hidden="true" className="text-geist-amber size-3 shrink-0 animate-spin" /> : <StatusDot tone={s.tone ? TONE_DOT[s.tone] : SHOWN_DOT[t.shown]} />}
+      <span className="truncate font-medium">{s.label}</span>
+    </>
+  );
+  return (
+    <span data-slot="task-state" data-shown={t.shown} data-tone={s.tone} className="inline-flex min-w-0 items-center gap-1.5 text-xs">
+      {row ? <StatusHoverCard row={row} className="gap-1.5">{body}</StatusHoverCard> : body}
+    </span>
+  );
 }
 
 /** The user's own message that asked for this task (shared/taskSource.ts `sourceLink`), linked to
@@ -251,6 +282,7 @@ function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {
   const rows = useWorkstreams();
   const row = rows.find((r) => r.repo === p.repo && r.prNumber === p.number);
   const ci = p.state?.toUpperCase() === "OPEN" ? row?.ciStatus : undefined;
+  const stat = row?.prAdditions !== undefined ? <DiffStat additions={row.prAdditions} deletions={row.prDeletions ?? 0} /> : null;
   const label = `${p.repo === taskRepo ? "" : p.repo}#${p.number}`;
   const href = p.url || `/${p.repo}/prs/${p.number}`;
   const link = (
@@ -262,7 +294,48 @@ function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1 [&_[data-slot=badge]]:h-5 [&_[data-slot=badge]]:px-1.5 [&_[data-slot=badge]]:py-0 [&_[data-slot=badge]]:text-[11px]" data-slot="task-pr" data-pr={`${p.repo}#${p.number}`} data-state={prStateLabel(p.state)} onClick={(e) => e.stopPropagation()}>
       {row ? <PrSignals row={row} link={link} /> : <>{link}<span>{prStateLabel(p.state)}</span>{ci && <CiChip repo={p.repo} prNumber={p.number} ciStatus={ci} />}</>}
+      {stat}
     </span>
+  );
+}
+
+/** A PR's size as GitHub writes it: +added −deleted, and the files when known. */
+function DiffStat({ additions, deletions, files }: { additions: number; deletions: number; files?: number }) {
+  return (
+    <span data-slot="task-diff-stat" className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
+      <span className="text-geist-green">+{additions}</span><span className="text-geist-red">−{deletions}</span>
+      {files !== undefined && <span className="text-muted-foreground font-sans">in {files} file{files === 1 ? "" : "s"}</span>}
+    </span>
+  );
+}
+
+/** One PR's changes on a task's page: a heading with its size, then the agent page's Files changed
+ *  view (FilesChanged), read on the PR page's own query key so the two share one fetch. The first PR
+ *  opens with the page; the others wait behind Show diff, so a task with many PRs reads one diff. */
+function PrChanges({ p, taskRepo, defaultOpen }: { p: TaskPrLink; taskRepo?: string; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const row = useWorkstreams().find((r) => r.repo === p.repo && r.prNumber === p.number);
+  const diff = useQuery({ queryKey: ["pr-diff", p.repo, p.number], queryFn: () => api.prDiff(p.repo, p.number).then((d) => d.diff, () => ""), enabled: open }, queryClient).data;
+  const totals = useMemo(() => (diff ? diffTotals(parseDiff(diff)) : undefined), [diff]);
+  const stat = totals ?? (row?.prAdditions !== undefined ? { additions: row.prAdditions, deletions: row.prDeletions ?? 0, files: undefined } : undefined);
+  const label = `${p.repo === taskRepo ? "" : p.repo}#${p.number}`;
+  return (
+    <section data-slot="task-changes" data-pr={`${p.repo}#${p.number}`} className="min-w-0 space-y-3">
+      <div className="flex min-w-0 items-center gap-2">
+        <h2 className="text-heading shrink-0 text-[15px] font-semibold">Changes in {label}</h2>
+        {p.title && <span className="text-muted-foreground min-w-0 truncate text-[13px]">{p.title}</span>}
+        {/* Open, the diff's own toolbar says the size: never twice. */}
+        {stat && !(open && diff) && <span className="shrink-0"><DiffStat additions={stat.additions} deletions={stat.deletions} files={stat.files} /></span>}
+        <Button variant="ghost" size="sm" className="ml-auto h-7 shrink-0 text-[13px]" data-slot="task-diff-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide diff" : "Show diff"}
+        </Button>
+      </div>
+      {open && (diff === undefined
+        ? <p className="text-muted-foreground text-[13px]" data-slot="task-diff-loading">Loading diff…</p>
+        : diff === ""
+          ? <p className="text-muted-foreground text-[13px]" data-slot="task-diff-empty">No diff. The PR has no changes, or Orca could not read it.</p>
+          : <FilesChanged text={diff} scope={`${p.repo}#${p.number}`} />)}
+    </section>
   );
 }
 
@@ -274,6 +347,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 export function TaskPage({ id }: { id: number }) {
   const query = useTask(id);
+  const rows = useWorkstreams();
   const t = query.data;
   const [busy, setBusy] = useState(false);
   const [finishing, setFinishing] = useState(false);
@@ -291,6 +365,7 @@ export function TaskPage({ id }: { id: number }) {
     );
   }
   const stored = statusLabel(t.status);
+  const prs = taskPrs(t, rows);
   return (
     <div className="space-y-5" data-slot="task-page" data-task={t.id}>
       <div className="space-y-2">
@@ -311,21 +386,23 @@ export function TaskPage({ id }: { id: number }) {
             {t.status !== "done"
               ? <Button size="sm" data-slot="task-done" disabled={busy} onClick={() => setFinishing(true)}>Mark done</Button>
               : <Button size="sm" variant="outline" data-slot="task-reopen" disabled={busy} onClick={() => void act("Reopen", () => api.updateTask(t.id, { status: "in_progress" }))}>Reopen</Button>}
+            <TaskActions t={t} button />
           </div>
         </div>
         <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-          <Pill tone={shownTone(t.shown)} slot="task-state">{t.shown}</Pill>
+          <TaskStatus t={t} />
           {t.shown !== stored && <span data-slot="task-stored">stored: {stored}</span>}
-          <span>{t.kind}</span>
           {t.repo ? <RepoBadge repo={t.repo} /> : <span>no repo</span>}
-          <Owner owner={t.owner} />
           <SourceLink source={t.source} />
           <span>made {ago(t.createdAt)} by {t.origin === "user" ? "you" : t.origin}</span>
           <span>updated {ago(t.updatedAt)}</span>
           {t.doneAt && <span>done {ago(t.doneAt)}</span>}
         </div>
       </div>
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+      <TaskSummaryCard t={t} prs={prs} />
+      {/* The page's width, not the viewport's (a docked panel narrows it too): narrow, Agents and PRs
+          go under the request and the report in one column. */}
+      <div className="grid grid-cols-1 gap-5 @min-[62rem]/page:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]" data-slot="task-columns">
         <div className="min-w-0 space-y-5">
           <VCard title="Request" slot="task-text" bodyClass="px-4 py-3 text-[13px]">
             {t.text.trim() ? <Markdown>{t.text}</Markdown> : <p className="text-muted-foreground">No text.</p>}
@@ -344,8 +421,8 @@ export function TaskPage({ id }: { id: number }) {
               onLink={(v) => act("Link agent", () => api.linkTask(t.id, { agents: [v] }))} />
           </VCard>
           <VCard title="PRs" slot="task-pr-list" bodyClass="divide-y">
-            {t.prs.length === 0 && <p className="text-muted-foreground px-4 py-3 text-[13px]">No PR yet.</p>}
-            {t.prs.map((p) => (
+            {prs.length === 0 && <p className="text-muted-foreground px-4 py-3 text-[13px]">No PR yet.</p>}
+            {prs.map((p) => (
               <div key={`${p.repo}#${p.number}`} className="flex min-h-10 flex-col gap-1 px-4 py-2 text-[13px]">
                 <div className="flex items-center gap-2">
                   <PrChip p={p} taskRepo={t.repo} />
@@ -360,11 +437,71 @@ export function TaskPage({ id }: { id: number }) {
           </VCard>
         </div>
       </div>
+      {prs.map((p, i) => <PrChanges key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} defaultOpen={i === 0} />)}
       <TaskDecisions taskId={t.id} />
       {finishing && <DoneDialog t={t} onClose={() => setFinishing(false)}
         onDone={async (body) => { if (await act("Mark done", () => api.updateTask(t.id, { status: "done", ...body }))) setFinishing(false); }} />}
     </div>
   );
+}
+
+/** The outcome summary (`taskSummary`) of the TASK, not of its last run: What / Why / How as three
+ *  rows of one markdown block cut to four lines, the task's PRs under it, and Show full report for
+ *  every source. Each worker's and errand's report is read from its turns (`/api/tasks/<id>/reports`,
+ *  by workstream id), so a reaped, archived worker counts. */
+function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
+  const rows = useWorkstreams();
+  const [open, setOpen] = useState(false);
+  const agents = t.agents.filter((a) => a.repo !== AGENTS_REPO);
+  // A run that starts or ends changes a board row, and so the key: the reports are read again.
+  const live = agents.map((a) => agentRow(a, rows)?.agentStatus ?? "").join(",");
+  const read = useQuery({
+    queryKey: ["task-reports", t.id, t.updatedAt, agents.length, live],
+    queryFn: () => api.taskReports(t.id).then((r) => r.reports), enabled: agents.length > 0, staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  }, queryClient);
+  const reports = (read.data ?? []).flatMap((r) => {
+    const a = agents.find((x) => x.workstreamId === r.workstreamId);
+    const rep = a && newestReport(agentLabel(a, rows), r.turns);
+    return rep ? [rep] : [];
+  });
+  const running = agents.some((a) => agentRow(a, rows)?.agentStatus === "running");
+  const sum = taskSummary(t, reports, running);
+  if (!sum) return null;
+  const prChips = prs.length > 0 && (
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1" data-slot="task-summary-prs">
+      {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
+    </span>
+  );
+  return (
+    <VCard title="Summary" slot="task-summary" bodyClass="px-4 py-3 text-[13px]"
+      aside={<Button variant="ghost" size="sm" className="h-7 text-[13px]" data-slot="task-summary-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide full report" : "Show full report"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+      </Button>}>
+      {/* ONE markdown block, cut to four lines by a CSS line clamp: the same renderer as the full
+          report, so bold, code, links and lists show here too. */}
+      <div data-slot="task-summary-text"><Markdown className="line-clamp-4 prose-p:my-0 prose-p:leading-6 prose-ul:my-0 prose-ol:my-0 prose-li:my-0 prose-headings:my-0 prose-headings:text-[13px] prose-pre:my-0">
+        {summaryMarkdown(sum)}
+      </Markdown></div>
+      {prChips && <div className="text-muted-foreground mt-2 text-xs" data-slot="task-summary-pr-row">{prChips}</div>}
+      {open && (
+        <div className="mt-3 space-y-4 border-t pt-3" data-slot="task-summary-full">
+          {sum.full.map((f, i) => (
+            <div key={i} className="min-w-0 space-y-1">
+              <p className="text-muted-foreground text-xs">{f.label}</p>
+              <Markdown>{f.body}</Markdown>
+            </div>
+          ))}
+        </div>
+      )}
+    </VCard>
+  );
+}
+
+/** The summary as one markdown text: What / Why / How as three rows, each a bold label and its text. */
+function summaryMarkdown(sum: TaskSummary): string {
+  return ([["What", sum.what], ["Why", sum.why], ["How", sum.how]] as const)
+    .map(([label, text]) => `**${label}:** ${text || "_Not in the report._"}`).join("\n\n");
 }
 
 /** One linked agent on a task's page: its chat link, when it was linked and Unlink; then, for a

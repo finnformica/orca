@@ -1,6 +1,7 @@
 // The console shell, Vercel's: a left sidebar (the server button, Find, the nav, you at the bottom)
 // that collapses to icons on desktop, and a top bar with the repo
-// context switcher, a breadcrumb and, on the right, a compact Claude usage meter then "Ask the
+// context switcher, a breadcrumb and, on the right, the Claude usage per account (a phone: the
+// aggregate chip only) then "Ask the
 // orchestrator" (on every page). It also
 // hosts the ⌘K palette, the ? shortcuts sheet and the one keyboard-shortcut listener. On a phone
 // (below md) the sidebar is hidden entirely — the top bar carries the sidebar's server button (else the
@@ -21,11 +22,11 @@ import { navigate, useRoute, type Route } from "@/lib/route";
 import { addNewOpenAtom, agentQueryAtom, instanceScopeAtom, paletteOpenAtom, repoFilterAtom, shortcutsHelpOpenAtom } from "@/lib/atoms";
 import { pageShortcut, shortcutKeys } from "@/lib/shortcuts";
 import { CommandPalette, Shortcuts, ShortcutsHelp } from "@/components/CommandPalette";
-import { ActivityDot, AskOrchestrator, useOrchestrator, useOrchestratorActivity } from "@/components/Terminal";
+import { ActivityDot, useOrchestrator, useOrchestratorActivity } from "@/components/Terminal";
 import { QuickAsk } from "@/components/QuickAsk";
 import { SLIDE_MS } from "@/components/SidePanel";
 import { dockClipElementAtom, dockElementAtom, dockWidthAtom, noteDockMotion, useNavToggle } from "@/lib/dock";
-import { HeaderUsageMeter } from "@/views/Vitals";
+import { HeaderUsageMeter, HeaderUsagePhone } from "@/views/Vitals";
 import { CountBadge } from "@/components/console";
 import { BridgeLabel, DatabaseBanner, GitHubLimitBanner, OfflineScreen, StaleIndicator, UpdateBanner } from "@/components/Freshness";
 import { useTheme, type Theme } from "@/lib/theme";
@@ -215,13 +216,10 @@ export function Shell({ crumbs, sidebarActions, children }: {
           {/* A phone keeps the page name: the crumbs never shrink under 4.5rem (they truncate), and the
               server and repo menus shrink first. */}
           <nav aria-label="Breadcrumb" className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm max-md:min-w-[4.5rem]">{crumbs}</nav>
-          <span className="contents max-md:ml-auto max-md:flex max-md:shrink-0 max-md:items-center max-md:gap-2"><BridgeLabel /><StaleIndicator /></span>
-          {/* A reserved slot, not a margin on whichever of these happens to render first: the usage
-              meter is absent while loading or with nothing signed in, and ml-auto on it alone left
-              "Ask the orchestrator" stuck against the breadcrumbs until the meter appeared. */}
+          {/* The phone keeps only the aggregate usage chip; the desktop's per-account row is on the right. */}
+          <span className="contents max-md:ml-auto max-md:flex max-md:shrink-0 max-md:items-center max-md:gap-2"><BridgeLabel /><StaleIndicator /><HeaderUsagePhone /></span>
           <div className="ml-auto flex shrink-0 items-center gap-3 max-md:hidden">
             <HeaderUsageMeter />
-            <AskOrchestrator />
           </div>
         </header>
         <DatabaseBanner />
