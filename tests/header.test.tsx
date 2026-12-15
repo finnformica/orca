@@ -75,28 +75,62 @@ describe("console shell", () => {
     expect(container!.querySelector('[data-slot="instance-health"]')).toBeNull();
   });
 
-  test("the header usage meter sits right-aligned in the top bar", async () => {
+  test("the header usage meter sits immediately left of \"Ask the orchestrator\" in the top bar, both right-aligned, while the panel is closed", async () => {
     apiFake.usageData = { claude: { fiveHour: { utilization: 38, resetsAt: null }, sevenDay: { utilization: 55, resetsAt: null }, extra: null }, codex: null };
     await mount();
     const bar = container!.querySelector<HTMLElement>('[data-slot="topbar"]')!;
     const meter = bar.querySelector('[data-slot="header-usage"]')!;
-    const group = meter.parentElement!;
-    expect(group.className).toContain("ml-auto");
+    const ask = bar.querySelector('[data-slot="ask-orchestrator"]')!;
+    expect(meter.nextElementSibling).toBe(ask); // nothing else between them
+    const group = ask.parentElement!;
+    expect(group.className).toContain("ml-auto"); // the pair, not either one alone, owns the right alignment
     expect(group.parentElement).toBe(bar); // the right-aligned slot is a direct child of the top bar
     expect([...bar.children].at(-1)).toBe(group); // the rightmost thing in the bar
   });
 
-  // A classic scrollbar can still take ~15px off the right when the page grows past the viewport,
-  // which does not show in a DOM-only render, so this pins the scrollbar-gutter rule that holds the
-  // top bar still regardless.
-  test("the scrollbar gutter is reserved", async () => {
+  // The bug this guards: while the app is still loading, HeaderUsageMeter renders nothing (no poll
+  // answer yet), and "Ask the orchestrator" used to collapse against the breadcrumbs because it had
+  // no stable right-aligning element before it.
+  test("\"Ask the orchestrator\" stays right-aligned even while the usage meter has not loaded yet", async () => {
+    apiFake.holdUsage = true; // the usage poll never answers — HeaderUsageMeter renders null throughout
     await mount();
+    const bar = container!.querySelector<HTMLElement>('[data-slot="topbar"]')!;
+    expect(bar.querySelector('[data-slot="header-usage"]')).toBeNull(); // still loading
+    const ask = bar.querySelector('[data-slot="ask-orchestrator"]')!;
+    const group = ask.parentElement!;
+    expect(group.className).toContain("ml-auto");
+    expect(group.parentElement).toBe(bar);
+    expect([...bar.children].at(-1)).toBe(group); // still the rightmost thing, loaded or not
+  });
+
+  // "Ask Orca" fits its content (min-w-fit), not a fixed rem width sized for the retired, longer
+  // "Ask the orchestrator" label. A classic scrollbar can still take ~15px off the right when the
+  // page grows past the viewport, which does not show in a DOM-only render, so this also pins the
+  // scrollbar-gutter rule that holds the rest of the top bar still.
+  test("\"Ask the orchestrator\" fits its content, and the scrollbar gutter is reserved", async () => {
+    await mount();
+    const ask = container!.querySelector<HTMLElement>('[data-slot="ask-orchestrator"]')!;
+    expect(ask.className.split(/\s+/)).toContain("min-w-fit"); // sized to its content, not a fixed rem width
+    expect(ask.className.split(/\s+/)).not.toContain("w-[12.25rem]");
+    const label = ask.querySelector<HTMLElement>('[data-slot="ask-orchestrator-label"]')!;
+    expect(label.textContent).toBe("Ask Orca");
+    expect(ask.getAttribute("aria-label")).toBe("Ask Orca");
     const css = readFileSync(join(import.meta.dir, "..", "web", "src", "styles.css"), "utf8");
     // A phone reserves it on <html>; a desktop on the page column, which scrolls on its own there.
     expect(css).toMatch(/@media \(max-width: 767px\)\s*\{\s*\/\*[^*]*\*\/\s*html\s*\{\s*scrollbar-gutter:\s*stable;/);
     expect(container!.querySelector('[data-slot="page-scroll"]')!.className.split(/\s+/)).toContain("md:[scrollbar-gutter:stable]");
     // Radix's scroll lock would add the reserved gutter again as a body margin on every menu open.
     expect(css).toMatch(/html body\[data-scroll-locked\]\s*\{\s*margin-right:\s*0 !important;/);
+  });
+
+  test("the Ask Orca button opens the orchestrator panel, and disappears once it is open", async () => {
+    await mount();
+    const bar = container!.querySelector<HTMLElement>('[data-slot="topbar"]')!;
+    const ask = bar.querySelector<HTMLButtonElement>('[data-slot="ask-orchestrator"]')!;
+    expect(ask.getAttribute("aria-label")).toBe("Ask Orca");
+    await click(ask);
+    expect(container!.querySelector('[data-slot="orchestrator-panel"]')).not.toBeNull();
+    expect(bar.querySelector('[data-slot="ask-orchestrator"]')).toBeNull(); // hidden while the panel is open
   });
 
   test("the top bar is opaque: a solid background, no translucency or blur for scrolled content to show through", async () => {

@@ -1,5 +1,6 @@
-// The orchestrator's entry points in the UI: the O key, the palette and the quick-ask pill's "Open
-// chat" open a RIGHT-HAND SIDE PANEL docked as a column beside the page — the same ChatPanel a
+// The orchestrator's entry points in the UI: "Ask the orchestrator" in the top bar (a button, shown
+// only while the panel is closed), the O key, the palette and the quick-ask pill's "Open chat" open
+// a RIGHT-HAND SIDE PANEL docked as a column beside the page — the same ChatPanel a
 // card's terminal uses, in its chat styling, over the orchestrator's own turns, with the composer
 // sending to its route (never the branch follow-up launch). Resizable from its left edge (width
 // remembered), Esc / ✕ to close, focus returned to the opener. Rendered into a real DOM against the fake api.

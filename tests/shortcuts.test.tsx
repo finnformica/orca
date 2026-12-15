@@ -1,8 +1,8 @@
-// Keyboard shortcuts and the ⌘K command palette (components/CommandPalette, lib/shortcuts,
-// lib/palette). The matcher and the ranking are pure and tested as such; then the whole App is
-// driven in a real DOM against the fake api: keys open what they say — and never fire while you
-// type in a field — the palette finds, ranks (recent first) and runs, and a query with no match
-// opens the orchestrator with your text in it.
+// Keyboard shortcuts, the ⌘K command palette and "Ask the orchestrator" (components/CommandPalette,
+// components/Terminal's AskOrchestrator, lib/shortcuts, lib/palette). The matcher and the ranking
+// are pure and tested as such; then the whole App is driven in a real DOM against the fake api:
+// keys open what they say — and never fire while you type in a field — the palette finds, ranks
+// (recent first) and runs, and the top bar's entry opens the orchestrator with your text in it.
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -147,7 +147,7 @@ describe("the Kbd keycap", () => {
     return { el, done: () => { act(() => r.unmount()); el.remove(); } };
   };
   test("K1: a fixed 20px-high, self-centred chip — it never stretches to its flex parent's height", async () => {
-    // A 32px row that stretches its children (the default), like the quick-ask pill.
+    // A 32px row that stretches its children (the default), like the pill and the top-bar button.
     const { el, done } = await render(<button style={{ display: "flex", height: 32 }}><span>Ask</span><Kbd>A</Kbd><KbdGroup><Kbd>⌘</Kbd><Kbd>K</Kbd></KbdGroup></button>);
     const kbd = el.querySelector('kbd[data-slot="kbd"]')!;
     const cls = kbd.className.split(/\s+/);
@@ -293,6 +293,9 @@ test("S1: C, O, ?, ⌘B and Esc work from the page — and never while typing in
   const toggleTip = openTip(q('button[aria-label="Collapse sidebar"]')!);
   expect(toggleTip.textContent).toContain("Collapse sidebar");
   expect(keycaps(toggleTip.querySelector('[data-shortcut="sidebar"]'))).toEqual(shortcutKeys("sidebar"));
+  // Ask the orchestrator has no native title or Tip — its own visible label and keycap are enough.
+  expect(q('[data-slot="ask-orchestrator"]')!.getAttribute("title")).toBeNull();
+  expect(q('[data-slot="ask-orchestrator"]')!.closest('[data-slot="tip"]')).toBeNull();
 });
 
 test("S2: ⌘K opens the palette even from a text field, and toggles it shut", async () => {
@@ -368,6 +371,27 @@ test("S4: typed text with no match goes to the orchestrator, prefilled in its co
   expect(apiFake.orchestratorMessages).toEqual([]); // prefilled, not sent
 });
 
+test("S5a: the top bar of every page has an Ask-the-orchestrator BUTTON, while the panel is closed, that opens the side panel and then hides itself", async () => {
+  for (const path of ["/", "/agents", "/integrations", "/settings"]) {
+    await mount(path);
+    const entry = q<HTMLButtonElement>('header[data-slot="topbar"] button[data-slot="ask-orchestrator"]');
+    expect(entry).not.toBeNull();
+    expect(entry!.textContent).toContain("Ask Orca");
+    expect(keycaps(entry!.querySelector('[data-shortcut="orchestrator"]'))).toEqual(["O"]);
+    expect(q('header[data-slot="topbar"] input[aria-label="Ask Orca"]')).toBeNull(); // no text box in the chrome any more
+    act(() => root?.unmount()); container?.remove();
+  }
+  await mount("/agents");
+  const button = q<HTMLButtonElement>('button[data-slot="ask-orchestrator"]')!;
+  await act(async () => { button.click(); await flush(); await flush(); });
+  expect(panel()).not.toBeNull();
+  expect(q('[data-slot="ask-orchestrator"]')).toBeNull(); // gone once the panel is open
+  // O closes it (the button that would is no longer there), and the button comes back.
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true })); await flush(); });
+  expect(panel()).toBeNull();
+  expect(q('[data-slot="ask-orchestrator"]')).not.toBeNull();
+});
+
 test("S5: O opens the side panel, composer focused, and toggles it shut", async () => {
   localStorage.setItem("orca.chat.@orca::orchestrator", JSON.stringify({ text: "earlier draft", images: [] }));
   await mount("/agents");
@@ -390,10 +414,11 @@ test("S5: O opens the side panel, composer focused, and toggles it shut", async 
   expect(box.value).toBe("earlier draft");
 });
 
-test("S6: every control with a shortcut shows its keycap — the pill, Find, Add New, the bell, the palette's rows and the profile menu", async () => {
+test("S6: every control with a shortcut shows its keycap — the pill, the top bar, Find, Add New, the bell, the palette's rows and the profile menu", async () => {
   await mount("/");
   const hint = (root: Element | null, id: ShortcutId) => keycaps(root?.querySelector(`[data-shortcut="${id}"]`));
   expect(hint(q('[data-slot="quick-ask-pill"]'), "quickAsk")).toEqual(["A"]);
+  expect(hint(q('button[data-slot="ask-orchestrator"]'), "orchestrator")).toEqual(["O"]);
   expect(hint(find().closest("label"), "find")).toEqual(["F"]);
   expect(hint(q('button[data-slot="add-new"]'), "new")).toEqual(["C"]);
   // The bell is icon-only either way — its hint lives in the hover tooltip.
