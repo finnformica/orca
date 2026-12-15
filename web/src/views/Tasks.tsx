@@ -443,9 +443,10 @@ export function TaskPage({ id }: { id: number }) {
   );
 }
 
-/** The outcome summary (`taskSummary`): What / Why / How as one markdown block cut to four lines,
- *  the task's PRs under it, and Show full report for every source. Each worker's and errand's report is its
- *  newest turns (`/api/tasks/<id>/reports`, by workstream id), so a reaped, archived worker counts. */
+/** The outcome summary (`taskSummary`) of the TASK, not of its last run: What / Why / How as three
+ *  rows of one markdown block cut to four lines, the task's PRs under it, and Show full report for
+ *  every source. Each worker's and errand's report is read from its turns (`/api/tasks/<id>/reports`,
+ *  by workstream id), so a reaped, archived worker counts. */
 function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   const rows = useWorkstreams();
   const [open, setOpen] = useState(false);
@@ -495,9 +496,8 @@ function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   );
 }
 
-/** The summary as one markdown text: What / Why / How as bold labels, else the first source's report. */
+/** The summary as one markdown text: What / Why / How as three rows, each a bold label and its text. */
 function summaryMarkdown(sum: TaskSummary): string {
-  if (!(sum.what || sum.why || sum.how)) return sum.full[0]?.body ?? sum.lines.join("\n\n");
   return ([["What", sum.what], ["Why", sum.why], ["How", sum.how]] as const)
     .map(([label, text]) => `**${label}:** ${text || "_Not in the report._"}`).join("\n\n");
 }

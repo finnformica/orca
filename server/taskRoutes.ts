@@ -5,8 +5,14 @@ import * as tasks from "./tasks";
 import { parseTaskId, parseTaskKind, parseTaskStatus } from "../shared/tasks";
 import { AGENTS_REPO } from "../shared/integrations";
 
-/** How many of an agent's newest turns `/reports` sends: enough to pass a turn with no text. */
-const REPORT_TURNS = 5;
+/** How many of an agent's turns `/reports` sends (its first, then its newest): enough to reach the
+ *  run that made the main change past CI, review and conflict fixes (lib/taskView.ts `mainReport`). */
+const REPORT_TURNS = 15;
+/** The start of each turn's instruction: enough to tell a fix run from the main change. */
+const INSTRUCTION_CHARS = 300;
+
+/** The first turn (the agent's brief, always its main change) and the newest `n - 1`. */
+const firstAndNewest = <T>(turns: T[], n: number): T[] => (turns.length > n ? [turns[0]!, ...turns.slice(-(n - 1))] : turns);
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -53,14 +59,14 @@ export async function handleTasks(req: Request, url: URL, body: Record<string, u
     // Each linked worker's and errand's newest turns, for the task page's outcome summary. By
     // workstream id, so an archived worker (a merged task's) still answers; `/api/turns` reads only
     // live branches. A named agent's chat is not about this task alone: it is left out. No prompt,
-    // no steps: the summary reads only the reply and its structured outcome.
+    // no steps: the summary reads the reply, its structured outcome and the start of the instruction.
     if (req.method === "GET" && m[2] === "/reports") {
       const t = await tasks.get(id);
       if (!t) return json({ error: `no task t${id}` }, 404);
       const reports = await Promise.all(t.agents.filter((a) => a.repo !== AGENTS_REPO).map(async (a) => ({
         workstreamId: a.workstreamId, repo: a.repo, branch: a.branch,
-        turns: (await db.conversationTurns(a.workstreamId)).slice(-REPORT_TURNS)
-          .map(({ startedAt, finishedAt, response, structured }) => ({ startedAt, finishedAt, response, structured })),
+        turns: firstAndNewest(await db.conversationTurns(a.workstreamId), REPORT_TURNS)
+          .map(({ startedAt, finishedAt, response, structured, instruction }) => ({ startedAt, finishedAt, response, structured, instruction: instruction?.slice(0, INSTRUCTION_CHARS) })),
       })));
       return json({ reports });
     }

@@ -320,7 +320,7 @@ mock.module("@/api", () => ({
       if (!t) throw new Error(`no task t${id}`);
       return { reports: t.agents.filter((a) => a.repo !== "@orca").map((a) => ({
         workstreamId: a.workstreamId, repo: a.repo, branch: a.branch,
-        turns: ((apiFake.turnsData.get(`${a.repo}::${a.branch}`) ?? []) as AgentTurn[]).slice(-5),
+        turns: ((apiFake.turnsData.get(`${a.repo}::${a.branch}`) ?? []) as AgentTurn[]).slice(-15),
       })) };
     },
     createTask: async (body: { title: string; text?: string; kind?: TaskView["kind"]; repo?: string }) => {
