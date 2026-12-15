@@ -16,6 +16,7 @@ import { usageExpandedAtom } from "@/lib/atoms";
 import { openTip } from "./tip";
 import * as centre from "@/lib/notificationStore";
 import { shapeCodexUsage, shapeUsage } from "../server/usage";
+import { USAGE_FIT_MARGIN_PX, usageChipsFit } from "@/workstream";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -657,7 +658,8 @@ test("the phone's header chip is the fleet mean across several logins, not any o
   expect(meter.textContent).toBe("50%"); // mean of 80/20 — not 80, not 20
   expect(meter.getAttribute("aria-label")).toBe("Claude usage — 5-hour window · 2 logins in rotation");
   expect(meter.className).toContain("md:hidden"); // the phone only
-  expect(headerMeter()!.className).toContain("max-md:hidden"); // the per-account row: desktop only
+  // The per-account row is desktop only: its fit box hides it (and the aggregate chip it collapses to).
+  expect(headerMeter()!.closest("[data-slot='header-usage-fit']")!.className).toContain("max-md:hidden");
 });
 
 test("the desktop header shows every hydra login as its own chip: name, current window percent, the reset in a Tip", async () => {
@@ -706,6 +708,24 @@ test("hovering (or focusing) the header meter opens a HoverCard with the SAME Us
   expect(panel.textContent).toContain("5-hour window");
   expect(panel.textContent).toContain("38%");
   await blurMeter();
+});
+
+// Finn 2026-12-15: a click on the aggregate chip opens the same usage card; it no longer goes to the
+// Overview. The phone chip (a tap) follows the same rule. A second click closes a card a click opened.
+test("a click on the aggregate chip opens the usage card in place and stays on the page", async () => {
+  const profile = (name: string, pct: number) =>
+    ({ name, state: "ok", usage: { fiveHour: { utilization: pct, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, extra: null } });
+  apiFake.usageData = { claude: null, codex: null, profiles: [profile("work", 80), profile("personal", 20)] };
+  await mount("/agents");
+  const chip = phoneMeter()!;
+  const click = () => act(async () => { chip.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); });
+  expect(document.querySelector("[data-slot='usage-card']")).toBeNull();
+  await click();
+  expect(chip.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-slot='usage-card']")!.textContent).toContain("5-hour window");
+  expect(location.pathname).toBe("/agents"); // no navigation to the Overview
+  await click();
+  expect(chip.getAttribute("aria-expanded")).toBe("false");
 });
 
 // An Ultra login has no 5-hour window (fiveHour null): its slot says so, the fleet's 5-hour mean
@@ -760,4 +780,15 @@ test("the Usage card draws a weekly-only login: 'no 5-hour limit' in its 5-hour 
     "5-hour window no 5-hour limit — / —", "Weekly 6% / 100%", "Fable weekly 8% / 100%",
   ]);
   expect(group("login:ultra")!.querySelector("[data-slot='usage-state']")).toBeNull(); // ok: no state pill
+});
+
+test("the header's per-account chips collapse by the header's free width, not a breakpoint", () => {
+  const w = { fullW: 300, aggW: 60 };
+  // Shown chips stay while nothing truncates; a crowded header (a long crumb, a docked panel) collapses them.
+  expect(usageChipsFit({ ...w, expanded: true, crowded: false, slack: 0 })).toBe(true);
+  expect(usageChipsFit({ ...w, expanded: true, crowded: true, slack: 0 })).toBe(false);
+  // The aggregate chip expands only when the whole row fits with the margin to spare: no flap at the edge.
+  expect(usageChipsFit({ ...w, expanded: false, crowded: false, slack: 240 })).toBe(false);
+  expect(usageChipsFit({ ...w, expanded: false, crowded: false, slack: 240 + USAGE_FIT_MARGIN_PX })).toBe(true);
+  expect(usageChipsFit({ ...w, expanded: false, crowded: true, slack: 1000 })).toBe(false);
 });

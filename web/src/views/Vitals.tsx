@@ -4,7 +4,7 @@
 // Both read the shared polls in lib/vitals, so the Overview and the Usage page never poll twice.
 // The header's meter (HeaderUsageMeter, below: one chip per hydra login; the phone's aggregate chip)
 // reads the SAME poll; the aggregate chip opens a HoverCard around this exact UsageCard.
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { AlertTriangle, Check, ChevronDown, ChevronUp, Loader2, RefreshCw, Server, X } from "lucide-react";
 import { api } from "@/api";
@@ -19,8 +19,9 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { navigate } from "@/lib/route";
+import { afterDockMotion } from "@/lib/dock";
 import { thisInstance } from "../store";
-import { HISTORY_RANGES, ago, countMax, liveCharts, nearestAt, usesLiveSource, headerAccounts, headerUsage, heavyHeader, instanceStatus, heavyQueueRows, hostHints, unqueuedHeavyText, instanceSeries, loginStatus, monthCostLabel, niceMax, protectionsWarning, routingBroken, usageGroups, type UsageGroup } from "../workstream";
+import { HISTORY_RANGES, ago, countMax, liveCharts, nearestAt, usesLiveSource, headerAccounts, headerUsage, usageChipsFit, type HeaderAccount, heavyHeader, instanceStatus, heavyQueueRows, hostHints, unqueuedHeavyText, instanceSeries, loginStatus, monthCostLabel, niceMax, protectionsWarning, routingBroken, usageGroups, type UsageGroup } from "../workstream";
 import { ChartSkeleton, Detail, Empty, LineChart, Pill, Ring, Segmented, StackedChart, StatusDot, UsageSkeleton, VCard, type StackBand } from "@/components/console";
 
 /** The Overview's and the Usage page's card — one component, one behaviour: the high-level rows (the
@@ -68,7 +69,8 @@ export function UsageCard({ className, bodyClass }: { className?: string; bodyCl
  *  ONE row of per-account chips, as chorca shows them (`headerAccounts`): ring, short login name and
  *  the current window's percent; a delayed Tip gives the window, its reset and hydra's state (no
  *  native title). A disabled, signed-out or stale login is muted. A click opens the Overview, where
- *  the Usage card has the full detail. With no hydra it is the aggregate chip (`AggregateUsageChip`):
+ *  the Usage card has the full detail. When the header has no room for the row, it is the aggregate
+ *  chip instead (`HeaderUsageFit`). With no hydra it is the aggregate chip (`AggregateUsageChip`):
  *  EXACTLY the number UsageCard's headline row shows, and a hover opens that same UsageCard.
  *  Renders nothing until the first poll answers, or with no Claude login signed in. */
 export function HeaderUsageMeter() {
@@ -77,52 +79,111 @@ export function HeaderUsageMeter() {
   if (!loaded) return null;
   const accounts = headerAccounts(usage);
   if (!accounts.length) return <AggregateUsageChip slot="header-usage" className="max-md:hidden" />;
+  return <HeaderUsageFit accounts={accounts} />;
+}
+
+/** The per-account row while the header has room for it, else the aggregate chip (Finn: collapse
+ *  where the header's space shrinks, not only on a phone). The decision is `usageChipsFit` over the
+ *  header's real widths: a docked panel, the nav or a long breadcrumb all count. It measures after a
+ *  dock or nav slide ends (`afterDockMotion`), never once a frame. */
+function HeaderUsageFit({ accounts }: { accounts: HeaderAccount[] }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(true);
+  const fitNow = useRef(true);
+  const widths = useRef({ full: 0, agg: 0 });
+  const measure = useRef(() => {});
+  const key = accounts.map((a) => a.name).join("\n");
+  useLayoutEffect(() => {
+    const el = box.current;
+    const header = el?.closest<HTMLElement>('[data-slot="topbar"]');
+    const group = el?.parentElement;
+    if (!el || !header || !group) return;
+    const run = () => {
+      if (!el.isConnected || !el.offsetParent) return; // the phone hides it
+      if (fitNow.current) widths.current.full = el.offsetWidth; else widths.current.agg = el.offsetWidth;
+      const crowded = header.scrollWidth > header.clientWidth + 1
+        || Array.from(header.querySelectorAll<HTMLElement>(".truncate")).some((t) => !el.contains(t) && t.scrollWidth > t.clientWidth + 1);
+      const slack = parseFloat(getComputedStyle(group).marginLeft) || 0;
+      const next = usageChipsFit({ expanded: fitNow.current, crowded, slack, fullW: widths.current.full, aggW: widths.current.agg });
+      if (next !== fitNow.current) { fitNow.current = next; setFit(next); }
+    };
+    measure.current = run;
+    if (typeof ResizeObserver === "undefined") return;
+    const later = () => afterDockMotion(run);
+    const nav = header.querySelector("nav");
+    const ro = new ResizeObserver(later);
+    ro.observe(header);
+    ro.observe(el);
+    if (nav) ro.observe(nav);
+    // A new crumb text can truncate with no change of size.
+    const mo = new MutationObserver(later);
+    if (nav) mo.observe(nav, { childList: true, subtree: true, characterData: true });
+    return () => { ro.disconnect(); mo.disconnect(); measure.current = () => {}; };
+  }, []);
+  // Other accounts make another row width: show the row and measure again.
+  useLayoutEffect(() => { fitNow.current = true; setFit(true); }, [key]);
+  useLayoutEffect(() => { measure.current(); }, [fit, key]);
   return (
-    <div data-slot="header-usage" role="group" aria-label="Claude usage per account"
-      className="bg-card flex h-8 shrink-0 items-center gap-0.5 rounded-md border px-0.5 text-xs max-md:hidden">
-      {accounts.map((a) => (
-        <Tip key={a.name} label={a.tip} side="bottom" wrap>
-          <button type="button" data-slot="header-usage-account" data-account={a.name} data-muted={a.muted || undefined}
-            aria-label={`Claude usage — ${a.tip}`} onClick={() => navigate("/overview")}
-            className={cn("text-muted-foreground hover:text-foreground hover:bg-accent flex h-7 items-center gap-1.5 rounded-[5px] px-1.5", a.muted && "opacity-50")}>
-            <Ring pct={a.pct ?? 0} size={14} />
-            <span className="max-w-24 truncate">{a.name}</span>
-            <span className="tabular-nums">{a.pct === null ? "—" : `${a.pct}%`}</span>
-          </button>
-        </Tip>
-      ))}
+    <div ref={box} data-slot="header-usage-fit" data-fit={fit ? "accounts" : "aggregate"} className="flex shrink-0 max-md:hidden">
+      {fit ? (
+        <div data-slot="header-usage" role="group" aria-label="Claude usage per account"
+          className="bg-card flex h-8 shrink-0 items-center gap-0.5 rounded-md border px-0.5 text-xs">
+          {accounts.map((a) => (
+            <Tip key={a.name} label={a.tip} side="bottom" wrap>
+              <button type="button" data-slot="header-usage-account" data-account={a.name} data-muted={a.muted || undefined}
+                aria-label={`Claude usage — ${a.tip}`} onClick={() => navigate("/overview")}
+                className={cn("text-muted-foreground hover:text-foreground hover:bg-accent flex h-7 items-center gap-1.5 rounded-[5px] px-1.5", a.muted && "opacity-50")}>
+                <Ring pct={a.pct ?? 0} size={14} />
+                <span className="max-w-24 truncate">{a.name}</span>
+                <span className="tabular-nums">{a.pct === null ? "—" : `${a.pct}%`}</span>
+              </button>
+            </Tip>
+          ))}
+        </div>
+      ) : <AggregateUsageChip slot="header-usage" />}
     </div>
   );
 }
 
 /** The phone's top bar keeps only the aggregate chip: the per-account row does not fit at 390px.
- *  A tap opens the Overview (a touch screen has no hover card). */
+ *  A tap opens the same usage card (a touch screen has no hover). */
 export function HeaderUsagePhone() {
   const loaded = useUsageLoaded();
   if (!loaded) return null;
-  return <AggregateUsageChip slot="header-usage-phone" className="md:hidden" onClick={() => navigate("/overview")} />;
+  return <AggregateUsageChip slot="header-usage-phone" className="md:hidden" />;
 }
 
 /** The aggregate chip: a ring + percent for EXACTLY the number UsageCard's own headline row shows
  *  (`headerUsage` reuses `usageGroups`) — never a separately computed figure that could read
- *  differently beside the card. Hovering or focusing it opens a HoverCard around the SAME `UsageCard`
- *  the Overview page shows, borderless so it isn't double-framed inside the popover. Null with no
- *  Claude login signed in / none in rotation. */
-function AggregateUsageChip({ slot, className, onClick }: { slot: string; className?: string; onClick?: () => void }) {
+ *  differently beside the card. Hover, focus or a click opens a HoverCard around the SAME `UsageCard`
+ *  the Overview page shows, borderless so it isn't double-framed inside the popover (Finn: a click
+ *  opens the card, it does not go to the Overview). A click on a card that a click opened closes it;
+ *  a click on a card that a hover opened keeps it open. Null with no Claude login signed in / none
+ *  in rotation. */
+function AggregateUsageChip({ slot, className }: { slot: string; className?: string }) {
   const usage = useUsage();
+  const [open, setOpen] = useState(false);
+  const byClick = useRef(false);
   const reading = headerUsage(usage);
   if (!reading) return null;
   const pct = Math.round(reading.pct);
+  const change = (next: boolean) => { if (!next) byClick.current = false; setOpen(next); };
+  const click = () => {
+    if (open && byClick.current) return change(false);
+    byClick.current = true;
+    setOpen(true);
+  };
   return (
-    <HoverCard>
+    <HoverCard open={open} onOpenChange={change}>
       <HoverCardTrigger asChild>
-        <button type="button" data-slot={slot} tabIndex={0} aria-label={`Claude usage — ${reading.tooltip}`} onClick={onClick}
+        <button type="button" data-slot={slot} tabIndex={0} aria-label={`Claude usage — ${reading.tooltip}`}
+          aria-haspopup="dialog" aria-expanded={open} onClick={click}
           className={cn("bg-card text-muted-foreground hover:text-foreground hover:bg-accent flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs", className)}>
           <Ring pct={pct} size={14} />
           <span className="tabular-nums">{pct}%</span>
         </button>
       </HoverCardTrigger>
-      <HoverCardContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0">
+      <HoverCardContent data-slot="header-usage-card" align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0">
         <UsageCard className="border-none shadow-none" />
       </HoverCardContent>
     </HoverCard>
