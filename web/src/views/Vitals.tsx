@@ -146,33 +146,44 @@ function HeaderUsageFit({ accounts }: { accounts: HeaderAccount[] }) {
 }
 
 /** The phone's top bar keeps only the aggregate chip: the per-account row does not fit at 390px.
- *  A tap opens the Overview (a touch screen has no hover card). */
+ *  A tap opens the same usage card (a touch screen has no hover). */
 export function HeaderUsagePhone() {
   const loaded = useUsageLoaded();
   if (!loaded) return null;
-  return <AggregateUsageChip slot="header-usage-phone" className="md:hidden" onClick={() => navigate("/overview")} />;
+  return <AggregateUsageChip slot="header-usage-phone" className="md:hidden" />;
 }
 
 /** The aggregate chip: a ring + percent for EXACTLY the number UsageCard's own headline row shows
  *  (`headerUsage` reuses `usageGroups`) — never a separately computed figure that could read
- *  differently beside the card. Hovering or focusing it opens a HoverCard around the SAME `UsageCard`
- *  the Overview page shows, borderless so it isn't double-framed inside the popover. Null with no
- *  Claude login signed in / none in rotation. */
-function AggregateUsageChip({ slot, className, onClick }: { slot: string; className?: string; onClick?: () => void }) {
+ *  differently beside the card. Hover, focus or a click opens a HoverCard around the SAME `UsageCard`
+ *  the Overview page shows, borderless so it isn't double-framed inside the popover (Finn: a click
+ *  opens the card, it does not go to the Overview). A click on a card that a click opened closes it;
+ *  a click on a card that a hover opened keeps it open. Null with no Claude login signed in / none
+ *  in rotation. */
+function AggregateUsageChip({ slot, className }: { slot: string; className?: string }) {
   const usage = useUsage();
+  const [open, setOpen] = useState(false);
+  const byClick = useRef(false);
   const reading = headerUsage(usage);
   if (!reading) return null;
   const pct = Math.round(reading.pct);
+  const change = (next: boolean) => { if (!next) byClick.current = false; setOpen(next); };
+  const click = () => {
+    if (open && byClick.current) return change(false);
+    byClick.current = true;
+    setOpen(true);
+  };
   return (
-    <HoverCard>
+    <HoverCard open={open} onOpenChange={change}>
       <HoverCardTrigger asChild>
-        <button type="button" data-slot={slot} tabIndex={0} aria-label={`Claude usage — ${reading.tooltip}`} onClick={onClick}
+        <button type="button" data-slot={slot} tabIndex={0} aria-label={`Claude usage — ${reading.tooltip}`}
+          aria-haspopup="dialog" aria-expanded={open} onClick={click}
           className={cn("bg-card text-muted-foreground hover:text-foreground hover:bg-accent flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs", className)}>
           <Ring pct={pct} size={14} />
           <span className="tabular-nums">{pct}%</span>
         </button>
       </HoverCardTrigger>
-      <HoverCardContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0">
+      <HoverCardContent data-slot="header-usage-card" align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0">
         <UsageCard className="border-none shadow-none" />
       </HoverCardContent>
     </HoverCard>

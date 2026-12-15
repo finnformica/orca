@@ -709,6 +709,24 @@ test("hovering (or focusing) the header meter opens a HoverCard with the SAME Us
   await blurMeter();
 });
 
+// Finn 2026-12-15: a click on the aggregate chip opens the same usage card; it no longer goes to the
+// Overview. The phone chip (a tap) follows the same rule. A second click closes a card a click opened.
+test("a click on the aggregate chip opens the usage card in place and stays on the page", async () => {
+  const profile = (name: string, pct: number) =>
+    ({ name, state: "ok", usage: { fiveHour: { utilization: pct, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, extra: null } });
+  apiFake.usageData = { claude: null, codex: null, profiles: [profile("work", 80), profile("personal", 20)] };
+  await mount("/agents");
+  const chip = phoneMeter()!;
+  const click = () => act(async () => { chip.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); });
+  expect(document.querySelector("[data-slot='usage-card']")).toBeNull();
+  await click();
+  expect(chip.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-slot='usage-card']")!.textContent).toContain("5-hour window");
+  expect(location.pathname).toBe("/agents"); // no navigation to the Overview
+  await click();
+  expect(chip.getAttribute("aria-expanded")).toBe("false");
+});
+
 // An Ultra login has no 5-hour window (fiveHour null): its slot says so, the fleet's 5-hour mean
 // counts only the logins that have the window, and the header falls back to the weekly window.
 test("usageGroups + headerUsage: a login with no 5-hour window", async () => {
