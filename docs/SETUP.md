@@ -187,7 +187,7 @@ sudo systemctl restart orca@a   # or orca@b — whichever slot is active
 | Unit | Description |
 | --- | --- |
 | `orca.service` | The bridge: `User=orca`, `WorkingDirectory=/opt/orca`, `ExecStart=/home/orca/.bun/bin/bun run server/index.ts`, `Restart=always` (3 s). `PATH` lists `~/.hydra/bin` **first** (the `claude` shim of hydra), then `~/.bun/bin` and `~/.local/bin`. `MemoryMax=13G` is approximately 85% of 16 GB. This limit applies to the bridge and to the processes that it runs directly, for example previews and git/gh. It does **not** apply to agent runs, because each agent run gets its own scope. Other settings: `OOMScoreAdjust=-500`, `KillSignal=SIGTERM`, `TimeoutStopSec=15`. At stop, the bridge completes its history writes. It does not stop agents and previews. Bun loads `/opt/orca/.env` automatically. |
-| `orca-autodeploy.service` | Oneshot, `User=orca`. It runs `deploy/autodeploy.sh` (with the same `PATH`). |
+| `orca-autodeploy.service` | Oneshot, `User=orca`. It runs `deploy/autodeploy.sh` (with the same `PATH`). Each deploy also runs `hydra update`. A failed update writes one log line and does not stop the deploy. |
 | `orca-autodeploy.timer` | `OnBootSec=2min`, `OnUnitActiveSec=1min`. |
 | `/etc/sudoers.d/orca-autodeploy` | `orca ALL=(root) NOPASSWD: /usr/bin/systemctl restart orca`. This is the one privileged step that auto-deploy needs. (The general `NOPASSWD:ALL` from cloud-init already permits it. The rule keeps auto-deploy working if a person makes that general permission smaller.) |
 
