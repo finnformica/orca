@@ -211,6 +211,7 @@ test("a run's steps are persisted as they stream and readable after it finishes"
   try {
     const receipt = await agent.runAgent(dir, "fix the tests", { repo: "r", branch: "feat", provider: "claude" });
     while (agent.status(dir).status === "running") await new Promise((r) => setTimeout(r, 25));
+    await settled(); // the finish write (the turn's structured outcome below) is fire-and-forget
 
     // Readable AFTER the run — the in-memory trail could not do this.
     const steps = await agent.runSteps(receipt.runId);
