@@ -12,6 +12,7 @@ import { apiFake } from "./apiFake";
 import { catchAllLabels, fenceExternal, integrationMessage, integrationMetaLine, isOrcaEvent, orcaEventText, shownPlace } from "../shared/integrations";
 import { REFLECTION_MARKER } from "../shared/memory";
 import { scheduledWakeMessage } from "../shared/scheduledWake";
+import { steerStep } from "../shared/yield";
 import { reloadCatchAllLabels } from "@/lib/catchAllLabels";
 import * as store from "@/store";
 import { ChatPanel } from "@/views/Chat";
@@ -417,6 +418,24 @@ test("P12: the orchestrator's chat collapses a reflection pass and a fired sched
   expect(field(rows[1]!, "fired-message")).toBe(wakeMsg);
   expect(field(rows[1]!, "fired-reply")).not.toContain("did on"); // still running: no reply yet
   expect(rows[1]!.querySelector('[data-slot="fired-memory-link"]')).toBeNull(); // no Memory link for a scheduled wake
+});
+
+// Bug #steered-message-never-folds: a user message steered into a fired turn (shared/yield.ts) sat
+// inside the collapsed FiredBlock above, hidden until a click. hasSteered must win over firedTurn.
+test("P12-steer: a steered message inside a fired turn opens it — the user's bubble and the fired system line both show, never collapsed", async () => {
+  const firedWithSteer = {
+    id: "wake-steered", provider: "claude", instruction: wakeMsg, prompt: "", response: "did it",
+    startedAt: 2000, finishedAt: 2001, source: "agents" as const, steps: [steerStep("Automerging, please verify...")],
+  };
+  apiFake.turnsData.set("r::long", [turn(0), firedWithSteer]);
+  await mount(<ChatPanel row={row} />);
+  const c = container!;
+  // Never a collapsed card: the steered message forces the turn open, like any human one.
+  expect(c.querySelector('[data-slot="fired-activity"]')).toBeNull();
+  // The user's bubble shows at once, with no click to open a card first.
+  expect([...c.querySelectorAll('[data-slot="chat-user-text"]')].map((b) => b.textContent)).toEqual(["ask 0", "Automerging, please verify..."]);
+  // The fired message still shows, as the system line ChatTurn already draws for it (never a bubble).
+  expect(c.querySelector('[data-slot="scheduled-wake"]')!.textContent).toContain(firedLabel(wakeMsg));
 });
 
 test("P8b: in a named agent's chat, the answer to an outside message is headed by that agent's Agent pill", async () => {
