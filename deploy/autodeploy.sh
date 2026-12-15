@@ -17,6 +17,11 @@
 # A failed install or build never restarts the service — the old build keeps serving — and logs
 # the tail.
 #
+# Each deploy also runs `hydra update` (when hydra is installed): hydra is its own git checkout and
+# nothing else updates it on a headless box (a box once ran a hydra 42 days old). It is a
+# fast-forward pull that refuses on local changes. A failed update logs one line and never blocks
+# the deploy. hydra is read at each launch, so it needs no restart.
+#
 # Two modes (ORCA_AUTODEPLOY_MODE). `systemd`, the default, is the box: orca-autodeploy.timer runs
 # this and the restart is `systemctl restart orca`. `launchd` is a Mac (docs/SETUP.md "Local
 # machine", installed by deploy/install-local-autodeploy.sh): a LaunchAgent runs this every minute
@@ -104,6 +109,14 @@ fi
 if ! bun run build >"${build_log}" 2>&1; then
   log "build failed, not restarting: $(tail -n 20 "${build_log}" | tr '\n' ' ')"
   exit 1
+fi
+
+if command -v hydra >/dev/null; then
+  if hydra_out="$(hydra update 2>&1)"; then
+    if [[ "${hydra_out}" == *"hydra updated"* ]]; then log "$(printf '%s' "${hydra_out}" | head -n 1)"; fi
+  else
+    log "hydra update failed, deploying anyway: $(printf '%s' "${hydra_out}" | tail -n 3 | tr '\n' ' ')"
+  fi
 fi
 
 if [[ "${MODE}" == "launchd" ]]; then

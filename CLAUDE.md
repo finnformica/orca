@@ -1690,7 +1690,9 @@ busy rule. Otherwise `git pull --ff-only`, then `bun install --frozen-lockfile` 
 `bun.lock` changed between the old and new HEAD (a PR that adds a dependency, like #192's
 @radix-ui/react-hover-card, would otherwise build against stale `node_modules` and fail with a
 Rollup unresolved-import error while the box silently kept serving the old build), then `bun run
-build`, and only on a successful build the restart, then poll `/api/config` until it's back.
+build`, then `hydra update` (hydra is its own checkout and nothing else updates it on a headless
+box; a failure logs one line and never blocks the deploy; no restart needed, hydra is read at each
+launch), and only on a successful build the restart, then poll `/api/config` until it's back.
 **The restart has no gap (2026-10-23):** the unit is a template with two slots (`deploy/orca@.service`,
 `orca@a` / `orca@b`, one enabled at a time) and the bridge listens with `SO_REUSEPORT`
 (`ORCA_REUSE_PORT=1` in the box's `.env`; `reusePort` on `Bun.serve`, off by default so a laptop's
