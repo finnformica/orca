@@ -1,6 +1,7 @@
 // The desktop's docked right column (lib/dock.ts, components/SidePanel.tsx, components/Shell.tsx):
 // the orchestrator's panel is a column of the shell, not an overlay. Opened, the shell reserves its
-// width (`data-slot="dock"`) so the page reflows beside it; the O key toggles it; on a
+// width (`data-slot="dock"`) so the page reflows beside it; the O key toggles it (the top-bar
+// button also opens it, but is gone once the panel is open, so only the key can close it); on a
 // narrow desktop the nav gives way to its icon rail so the page keeps DOCK_PAGE_MIN_W — without
 // changing the collapse you saved. The whole App, in a real DOM, against the fake api.
 import { afterEach, beforeAll, expect, test } from "bun:test";

@@ -14,6 +14,7 @@ import { StatusDot } from "@/components/console";
 import { PanelHeader, SidePanel, usePanelWidth, useSlideSettled, type SwipeProps } from "@/components/SidePanel";
 import { PipContext, PortalContainer, cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Shortcut } from "@/components/ui/kbd";
 import { Tip } from "@/components/ui/tip";
 import { poll } from "@/lib/poll";
 import { useQuery } from "@tanstack/react-query";
@@ -132,6 +133,29 @@ export function ActivityDot({ activity, className }: { activity: { running: bool
   return (
     <span data-slot="orchestrator-activity" data-state={activity.running ? "running" : "unread"} aria-hidden="true"
       className={cn("bg-geist-blue inline-block size-2 rounded-full", activity.running && "animate-pulse", className)} />
+  );
+}
+
+/** Vercel's top-right "Ask AI", as a BUTTON: it opens the side panel with the composer focused. (It was
+ *  a text box whose keystrokes carried into the composer; a box in the chrome that isn't where the
+ *  text ends up is one more thing to learn, and the quick-ask pill now covers "fire off a line".)
+ *  Shown only while the panel is CLOSED — once it's open the docked panel's own header (and its ✕)
+ *  is right there, so a second button to toggle it would be redundant chrome. */
+export function AskOrchestrator() {
+  const { ask, open } = useOrchestrator();
+  const activity = useAtomValue(orchestratorActivityAtom);
+  if (open) return null;
+  return (
+    <button type="button" data-slot="ask-orchestrator" onClick={() => ask()} aria-label="Ask Orca"
+      // Shell.tsx wraps this with the header's usage meter in one ml-auto slot, so this button stays
+      // right-aligned whether or not the meter renders (it's absent while loading or signed out).
+      // Below md the bottom bar's Orchestrator button takes its place.
+      // Sized to its content (min-w-fit), not a fixed rem width.
+      className="bg-card hover:bg-accent text-foreground flex h-8 min-w-fit shrink-0 items-center gap-2 rounded-md border px-2.5 text-sm max-md:hidden">
+      <span className="relative inline-flex shrink-0"><Bot className="text-muted-foreground size-3.5 shrink-0" /><ActivityDot activity={activity} className="absolute -top-1 -right-1 size-1.5" /></span>
+      <span data-slot="ask-orchestrator-label" className="text-muted-foreground text-left">Ask Orca</span>
+      <Shortcut id="orchestrator" />
+    </button>
   );
 }
 
