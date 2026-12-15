@@ -684,6 +684,26 @@ test("the desktop header shows every hydra login as its own chip: name, current 
   expect(openTip(chips[3]!).textContent).toBe("ultra · Weekly 12%"); // no 5-hour limit: the weekly window
 });
 
+// Finn 2026-12-15: PR 555 fixed only the collapsed aggregate chip — a click on the per-account row
+// still navigated to the Overview. A click on any chip in the row must open the same usage card
+// popover, anchored to the row, and never navigate.
+test("a click on a per-account chip opens the usage card popover in place and stays on the page", async () => {
+  const profile = (name: string, pct: number) =>
+    ({ name, state: "ok", usage: { fiveHour: { utilization: pct, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, extra: null } });
+  apiFake.usageData = { claude: null, codex: null, profiles: [profile("work", 80), profile("personal", 20)] };
+  await mount("/agents");
+  const row = headerMeter()!;
+  const chip = accountChips()[1]!; // click a chip other than the first — any chip opens the row's card
+  const click = (el: Element) => act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); });
+  expect(document.querySelector("[data-slot='usage-card']")).toBeNull();
+  await click(chip);
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-slot='usage-card']")!.textContent).toContain("5-hour window");
+  expect(location.pathname).toBe("/agents"); // no navigation to the Overview
+  await click(chip);
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+});
+
 // The regression this guards: the header once computed its own per-login pick (33%) while the Usage
 // card's headline row, visible right under it on the Overview, read the fleet mean (54%) — two
 // different numbers for the same thing, side by side. Mounted on "/" where BOTH render at once.

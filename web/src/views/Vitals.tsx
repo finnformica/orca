@@ -18,7 +18,6 @@ import { Tip } from "@/components/ui/tip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import { navigate } from "@/lib/route";
 import { afterDockMotion } from "@/lib/dock";
 import { thisInstance } from "../store";
 import { HISTORY_RANGES, ago, countMax, liveCharts, nearestAt, usesLiveSource, headerAccounts, headerUsage, usageChipsFit, type HeaderAccount, heavyHeader, instanceStatus, heavyQueueRows, hostHints, unqueuedHeavyText, instanceSeries, loginStatus, monthCostLabel, niceMax, protectionsWarning, routingBroken, usageGroups, type UsageGroup } from "../workstream";
@@ -68,9 +67,9 @@ export function UsageCard({ className, bodyClass }: { className?: string; bodyCl
 /** The top bar's Claude usage, immediately left of "Ask the orchestrator" (desktop). With hydra it is
  *  ONE row of per-account chips, as chorca shows them (`headerAccounts`): ring, short login name and
  *  the current window's percent; a delayed Tip gives the window, its reset and hydra's state (no
- *  native title). A disabled, signed-out or stale login is muted. A click opens the Overview, where
- *  the Usage card has the full detail. When the header has no room for the row, it is the aggregate
- *  chip instead (`HeaderUsageFit`). With no hydra it is the aggregate chip (`AggregateUsageChip`):
+ *  native title). A disabled, signed-out or stale login is muted. A click on any chip opens the same
+ *  usage card popover, anchored to the row — never a navigation. When the header has no room for the
+ *  row, it is the aggregate chip instead (`HeaderUsageFit`). With no hydra it is the aggregate chip (`AggregateUsageChip`):
  *  EXACTLY the number UsageCard's headline row shows, and a hover opens that same UsageCard.
  *  Renders nothing until the first poll answers, or with no Claude login signed in. */
 export function HeaderUsageMeter() {
@@ -85,13 +84,18 @@ export function HeaderUsageMeter() {
 /** The per-account row while the header has room for it, else the aggregate chip (Finn: collapse
  *  where the header's space shrinks, not only on a phone). The decision is `usageChipsFit` over the
  *  header's real widths: a docked panel, the nav or a long breadcrumb all count. It measures after a
- *  dock or nav slide ends (`afterDockMotion`), never once a frame. */
+ *  dock or nav slide ends (`afterDockMotion`), never once a frame. A click on any account chip opens
+ *  the same usage card popover the aggregate chip opens, anchored to the row — never a navigation
+ *  (Finn 2026-12-15: PR 555 fixed only the collapsed aggregate chip; this row still went to the
+ *  Overview). The per-chip Tip hover is unchanged. */
 function HeaderUsageFit({ accounts }: { accounts: HeaderAccount[] }) {
   const box = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(true);
   const fitNow = useRef(true);
   const widths = useRef({ full: 0, agg: 0 });
   const measure = useRef(() => {});
+  const [open, setOpen] = useState(false);
+  const byClick = useRef(false);
   const key = accounts.map((a) => a.name).join("\n");
   useLayoutEffect(() => {
     const el = box.current;
@@ -123,23 +127,37 @@ function HeaderUsageFit({ accounts }: { accounts: HeaderAccount[] }) {
   // Other accounts make another row width: show the row and measure again.
   useLayoutEffect(() => { fitNow.current = true; setFit(true); }, [key]);
   useLayoutEffect(() => { measure.current(); }, [fit, key]);
+  const change = (next: boolean) => { if (!next) byClick.current = false; setOpen(next); };
+  const click = () => {
+    if (open && byClick.current) return change(false);
+    byClick.current = true;
+    setOpen(true);
+  };
   return (
     <div ref={box} data-slot="header-usage-fit" data-fit={fit ? "accounts" : "aggregate"} className="flex shrink-0 max-md:hidden">
       {fit ? (
-        <div data-slot="header-usage" role="group" aria-label="Claude usage per account"
-          className="bg-card flex h-8 shrink-0 items-center gap-0.5 rounded-md border px-0.5 text-xs">
-          {accounts.map((a) => (
-            <Tip key={a.name} label={a.tip} side="bottom" wrap>
-              <button type="button" data-slot="header-usage-account" data-account={a.name} data-muted={a.muted || undefined}
-                aria-label={`Claude usage — ${a.tip}`} onClick={() => navigate("/overview")}
-                className={cn("text-muted-foreground hover:text-foreground hover:bg-accent flex h-7 items-center gap-1.5 rounded-[5px] px-1.5", a.muted && "opacity-50")}>
-                <Ring pct={a.pct ?? 0} size={14} />
-                <span className="max-w-24 truncate">{a.name}</span>
-                <span className="tabular-nums">{a.pct === null ? "—" : `${a.pct}%`}</span>
-              </button>
-            </Tip>
-          ))}
-        </div>
+        <HoverCard open={open} onOpenChange={change}>
+          <HoverCardTrigger asChild>
+            <div data-slot="header-usage" role="group" aria-label="Claude usage per account"
+              aria-haspopup="dialog" aria-expanded={open} onClick={click}
+              className="bg-card flex h-8 shrink-0 items-center gap-0.5 rounded-md border px-0.5 text-xs">
+              {accounts.map((a) => (
+                <Tip key={a.name} label={a.tip} side="bottom" wrap>
+                  <button type="button" data-slot="header-usage-account" data-account={a.name} data-muted={a.muted || undefined}
+                    aria-label={`Claude usage — ${a.tip}`}
+                    className={cn("text-muted-foreground hover:text-foreground hover:bg-accent flex h-7 items-center gap-1.5 rounded-[5px] px-1.5", a.muted && "opacity-50")}>
+                    <Ring pct={a.pct ?? 0} size={14} />
+                    <span className="max-w-24 truncate">{a.name}</span>
+                    <span className="tabular-nums">{a.pct === null ? "—" : `${a.pct}%`}</span>
+                  </button>
+                </Tip>
+              ))}
+            </div>
+          </HoverCardTrigger>
+          <HoverCardContent data-slot="header-usage-card" align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0">
+            <UsageCard className="border-none shadow-none" />
+          </HoverCardContent>
+        </HoverCard>
       ) : <AggregateUsageChip slot="header-usage" />}
     </div>
   );
