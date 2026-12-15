@@ -3632,6 +3632,23 @@ export function headerUsage(u: UsageReading | null, now = Date.now()): HeaderUsa
   return { pct: row.pct, tooltip: head.subtitle ? `${row.label} · ${head.subtitle}` : row.label };
 }
 
+/** The top bar's per-account row (desktop; a phone keeps the one `headerUsage` chip): one chip per
+ *  hydra login, from the SAME `usageGroups` login groups the Usage card lists. Each chip is the
+ *  login's current window — the 5-hour one, else weekly for a login with no 5-hour limit — and its
+ *  hover text names the window, the reset and hydra's state. `muted` when hydra does not route to
+ *  the login (disabled, signed out, no reading) or its token is stale (the reading may be old).
+ *  Empty with no hydra: the header then shows the aggregate chip alone. */
+export type HeaderAccount = { name: string; pct: number | null; muted: boolean; tip: string };
+export function headerAccounts(u: UsageReading | null, now = Date.now()): HeaderAccount[] {
+  return usageGroups(u, now).filter((g) => g.key.startsWith("login:") && g.name).map((g) => {
+    const row = g.rows.find((r) => r.key.endsWith(":fiveHour") && !r.noLimit) ?? g.rows.find((r) => r.key.endsWith(":sevenDay"));
+    const reset = row ? (row.resetsIn ? `resets in ${row.resetsIn}` : row.resetNote) : undefined;
+    const status = g.state ? loginStatus(g.state) : null;
+    const tip = [g.name, row ? `${row.label} ${row.pct}%` : "no usage reading", reset, status?.detail].filter(Boolean).join(" · ");
+    return { name: g.name!, pct: row ? row.pct : null, muted: Boolean(g.dim || g.state?.startsWith("token stale")), tip };
+  });
+}
+
 /** Usage zone by how much of an allowance is burned: fine, caution (≥75%), the red zone (≥90%). */
 export const usageZone = (pct: number): "ok" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok");
 
