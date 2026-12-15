@@ -433,7 +433,7 @@ describe("a task's page", () => {
     expect(one("task-diff-stat", changes)!.textContent).toContain("+2−1");
   });
 
-  test("a done task shows What / Why / How from its reaped worker's last report, its PR on the How line, and the full report on demand", async () => {
+  test("a done task shows What / Why / How from its reaped worker's last report as one clamped markdown block, its PR under it, and the full report on demand", async () => {
     apiFake.tasksData = [task({
       id: 6, title: "Fix CI", status: "done", shown: "done", repo: "r",
       agents: [{ workstreamId: 20, repo: "r", branch: "fix-ci-gone", archived: true, linkedAt: NOW, linkedBy: "agent" }],
@@ -443,10 +443,14 @@ describe("a task's page", () => {
     apiFake.turnsData.set("r::fix-ci-gone", [{ id: "run-1", startedAt: NOW - 10, finishedAt: NOW - 5, response: report, structured: parseAgentOutcome(report) }]);
     await open("/tasks/6");
     const card = await waitFor(() => one("task-summary"));
-    expect(one("task-summary-what", card)!.textContent).toContain("CI was red on main.");
-    expect(one("task-summary-why", card)!.textContent).toContain("a test waited on a fixed timer.");
-    expect(one("task-summary-how", card)!.textContent).toContain("the test now waits for the event.");
-    expect(one("task-pr", one("task-summary-how", card)!)!.dataset.pr).toBe("r#31");
+    const text = one("task-summary-text", card)!;
+    const md = one("markdown", text)!;
+    expect(md.className).toContain("line-clamp-4");
+    expect([...md.querySelectorAll("strong")].map((b) => b.textContent)).toEqual(["What:", "Why:", "How:"]);
+    expect(text.textContent).toContain("CI was red on main.");
+    expect(text.textContent).toContain("a test waited on a fixed timer.");
+    expect(text.textContent).toContain("the test now waits for the event.");
+    expect(one("task-pr", one("task-summary-pr-row", card)!)!.dataset.pr).toBe("r#31");
     expect(one("task-summary-full", card)).toBeUndefined();
     await click(one("task-summary-toggle", card)!);
     expect(one("task-summary-full", card)!.textContent).toContain("Kept the test.");

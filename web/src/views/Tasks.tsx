@@ -24,7 +24,7 @@ import { agentSide, sideLabel } from "../../../shared/rooms";
 import { AGENTS_REPO } from "../../../shared/integrations";
 import {
   EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prStateLabel,
-  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery,
+  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery, type TaskSummary,
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
@@ -443,8 +443,8 @@ export function TaskPage({ id }: { id: number }) {
   );
 }
 
-/** The outcome summary (`taskSummary`): What / Why / How in three short lines, with the task's PRs on
- *  the How line, and Show full report for every source. Each worker's and errand's report is its
+/** The outcome summary (`taskSummary`): What / Why / How as one markdown block cut to four lines,
+ *  the task's PRs under it, and Show full report for every source. Each worker's and errand's report is its
  *  newest turns (`/api/tasks/<id>/reports`, by workstream id), so a reaped, archived worker counts. */
 function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   const rows = useWorkstreams();
@@ -470,24 +470,17 @@ function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
       {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
     </span>
   );
-  const structured = sum.what || sum.why || sum.how;
   return (
     <VCard title="Summary" slot="task-summary" bodyClass="px-4 py-3 text-[13px]"
       aside={<Button variant="ghost" size="sm" className="h-7 text-[13px]" data-slot="task-summary-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {open ? "Hide full report" : "Show full report"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
       </Button>}>
-      {structured ? (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5" data-slot="task-summary-lines">
-          <SummaryLine label="What" text={sum.what} />
-          <SummaryLine label="Why" text={sum.why} />
-          <SummaryLine label="How" text={sum.how} extra={prChips} />
-        </dl>
-      ) : (
-        <div className="space-y-1.5" data-slot="task-summary-lines">
-          {sum.lines.map((l, i) => <p key={i} className="truncate">{l}</p>)}
-          {prChips && <div className="text-muted-foreground text-xs">{prChips}</div>}
-        </div>
-      )}
+      {/* ONE markdown block, cut to four lines by a CSS line clamp: the same renderer as the full
+          report, so bold, code, links and lists show here too. */}
+      <div data-slot="task-summary-text"><Markdown className="line-clamp-4 prose-p:my-0 prose-p:leading-6 prose-ul:my-0 prose-ol:my-0 prose-li:my-0 prose-headings:my-0 prose-headings:text-[13px] prose-pre:my-0">
+        {summaryMarkdown(sum)}
+      </Markdown></div>
+      {prChips && <div className="text-muted-foreground mt-2 text-xs" data-slot="task-summary-pr-row">{prChips}</div>}
       {open && (
         <div className="mt-3 space-y-4 border-t pt-3" data-slot="task-summary-full">
           {sum.full.map((f, i) => (
@@ -502,16 +495,11 @@ function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   );
 }
 
-function SummaryLine({ label, text, extra }: { label: string; text?: string; extra?: ReactNode }) {
-  return (
-    <>
-      <dt className="text-muted-foreground text-xs">{label}</dt>
-      <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1" data-slot={`task-summary-${label.toLowerCase()}`}>
-        <span className={cn("min-w-0 truncate", !text && "text-muted-foreground")}>{text || "Not in the report."}</span>
-        {extra && <span className="text-muted-foreground text-xs">{extra}</span>}
-      </dd>
-    </>
-  );
+/** The summary as one markdown text: What / Why / How as bold labels, else the first source's report. */
+function summaryMarkdown(sum: TaskSummary): string {
+  if (!(sum.what || sum.why || sum.how)) return sum.full[0]?.body ?? sum.lines.join("\n\n");
+  return ([["What", sum.what], ["Why", sum.why], ["How", sum.how]] as const)
+    .map(([label, text]) => `**${label}:** ${text || "_Not in the report._"}`).join("\n\n");
 }
 
 /** One linked agent on a task's page: its chat link, when it was linked and Unlink; then, for a
