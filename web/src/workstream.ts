@@ -839,6 +839,15 @@ function attachmentSection(messages: string[]): string[] {
     ...files.map((f) => `- ${f.id}  ${f.name}`)];
 }
 
+/** The tasks the user's messages name (`@t1203`, the `@` picker's task pick), by id: the message
+ *  carries only the ref and a title, so the agent reads the task itself. */
+function taskMentionSection(human: string[]): string[] {
+  const ids = taskMentionIds(human.join("\n"));
+  if (!ids.length) return [];
+  return ["", "## Tasks mentioned", "The user's messages above name these tasks. Read one with `orca task show <ref>` before you act on it:",
+    ...ids.map((id) => `- t${id}`)];
+}
+
 export const isImageName = (name: string) => /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(name);
 
 /** Instruction for Claude to resolve a PR's merge conflicts in its worktree, then push. */
@@ -2358,6 +2367,7 @@ export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs
     // Each message stays its own: several sent while you worked are separate messages, in order.
     ...(human.length ? ["", "## From the user", ...(human.length > 1 ? [`${human.length} separate messages, oldest first.`, ""] : []), joinMessages(human),
       ...(humanIds.length ? ["", `Message id${humanIds.length > 1 ? "s" : ""} of the user's messages above (for --source): ${humanIds.map((id) => `#${id}`).join(", ")}.`] : [])] : []),
+    ...taskMentionSection(human),
     ...(fromAgents.length ? ["", "## From other agents", "Messages from the other named agents (`orca ask`), not the user. Each opens with [from <agent>].", "", joinMessages(fromAgents)] : []),
     ...(reports.length ? ["", "## Worker reports", "Automated, from Orca as your workers finish — not the user.", "", joinMessages(reports)] : []),
     ...(events.length ? ["", "## Orca events", "Automated, from Orca as PRs, previews and merges change — not the user.", "", joinMessages(events)] : []),
@@ -2605,8 +2615,41 @@ export type WorkstreamRef = { repo: string; branch: string; title: string; insta
 /** A named agent the `@` picker can list (the orchestrator's panel and quick-ask only). A pick is
  *  not text: it makes a recipient chip, and the message goes to each chosen agent. */
 export type AgentMention = { name: string; displayName: string };
+/** A task the `@` picker can list (docs/design/task-first.md). `done` = finished (shown done, or
+ *  closed without delivery); `at` = when it last changed (ms), for the order inside each half. */
+export type TaskMention = { id: number; title: string; done: boolean; at: number };
 /** One option in the `@` picker. */
-export type MentionRef = { kind: "pr"; ref: PrRef } | { kind: "workstream"; ref: WorkstreamRef } | { kind: "agent"; ref: AgentMention };
+export type MentionRef = { kind: "pr"; ref: PrRef } | { kind: "workstream"; ref: WorkstreamRef } | { kind: "agent"; ref: AgentMention } | { kind: "task"; ref: TaskMention };
+
+/** Each word of the query must start the task's ref (`t1203`), its number (`1203`) or a word of its
+ *  title. Open tasks first, then done ones; the most recently changed first in each half. */
+export function filterTaskMentions(tasks: TaskMention[], query: string, limit = 8): TaskMention[] {
+  const words = query.toLowerCase().replace(/^[#@]/, "").split(/\s+/).filter(Boolean);
+  const hit = (t: TaskMention) => {
+    const hays = [`t${t.id}`, String(t.id), ...t.title.toLowerCase().split(/[^a-z0-9]+/)];
+    return words.every((w) => hays.some((h) => h.startsWith(w)));
+  };
+  return tasks.filter(hit).sort((a, b) => Number(a.done) - Number(b.done) || b.at - a.at).slice(0, limit);
+}
+
+/** The text a task pick inserts: `@t1203 (title)`. The ref is what the orchestrator reads
+ *  (`taskMentionIds`); the title is for the people who read the chat. */
+export function taskMentionLabel(t: Pick<TaskMention, "id" | "title">): string {
+  const title = t.title.replace(/\s+/g, " ").trim();
+  const short = title.length > 60 ? `${title.slice(0, 59).trimEnd()}…` : title;
+  return short ? `@t${t.id} (${short})` : `@t${t.id}`;
+}
+
+/** The task ids a message names as `@t1203`: an `@` at the start or after whitespace or an opening
+ *  bracket (as `prTrigger`), so an email or a URL never counts. Unique, in the order of the text. */
+export function taskMentionIds(text: string): number[] {
+  const ids: number[] = [];
+  for (const m of text.matchAll(/(?<![^\s([{])@t(\d{1,9})(?![\w-])/gi)) {
+    const id = Number(m[1]);
+    if (id > 0 && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
 
 /** Each word of the query must start the agent's name or a word of its display name. Order kept. */
 export function filterAgentMentions(agents: AgentMention[], query: string): AgentMention[] {
@@ -2629,12 +2672,12 @@ export function filterWorkstreamRefs(refs: WorkstreamRef[], query: string, limit
   return refs.filter(hit).slice(0, limit);
 }
 
-/** The picker's options, in its groups: named agents (only where `agents` is given), then
- *  workstreams with no PR among `prs`, then PRs (open before merged, `filterPrRefs`' order). Each
+/** The picker's options, in its groups: named agents (only where `agents` is given), then tasks
+ *  (`filterTaskMentions`' order), then workstreams with no PR among `prs`, then PRs (open before merged, `filterPrRefs`' order). Each
  *  group keeps its own filter and ranking, and `limit` caps EACH group, so a long list of workstreams
  *  never hides every PR. A PR pick also matches its own workstream's title and branch (same repo +
  *  PR number), so a query that names the workstream — not the PR title — still finds it. */
-export function filterMentions(prs: PrRef[], workstreams: WorkstreamRef[], query: string, limit = 8, agents: AgentMention[] = []): MentionRef[] {
+export function filterMentions(prs: PrRef[], workstreams: WorkstreamRef[], query: string, limit = 8, agents: AgentMention[] = [], tasks: TaskMention[] = []): MentionRef[] {
   const prKeys = new Set(prs.map((p) => `${p.repo}#${p.number}`));
   const own = workstreams.filter((w) => w.prNumber === undefined || !prKeys.has(`${w.repo}#${w.prNumber}`));
   const wsByPr = new Map(workstreams.filter((w) => w.prNumber !== undefined).map((w) => [`${w.repo}#${w.prNumber}`, w] as const));
@@ -2644,6 +2687,7 @@ export function filterMentions(prs: PrRef[], workstreams: WorkstreamRef[], query
   });
   return [
     ...filterAgentMentions(agents, query).slice(0, limit).map((ref): MentionRef => ({ kind: "agent", ref })),
+    ...filterTaskMentions(tasks, query, limit).map((ref): MentionRef => ({ kind: "task", ref })),
     ...filterWorkstreamRefs(own, query, limit).map((ref): MentionRef => ({ kind: "workstream", ref })),
     ...prHits.map((ref): MentionRef => ({ kind: "pr", ref })),
   ];
@@ -2652,6 +2696,7 @@ export function filterMentions(prs: PrRef[], workstreams: WorkstreamRef[], query
 /** The `@` picker's group headings, in the picker's order. */
 export const MENTION_GROUPS: { kind: MentionRef["kind"]; label: string }[] = [
   { kind: "agent", label: "Agents" },
+  { kind: "task", label: "Tasks" },
   { kind: "workstream", label: "Workstreams" },
   { kind: "pr", label: "Pull requests" },
 ];
@@ -2674,7 +2719,7 @@ export function workstreamRefLabel(ref: WorkstreamRef, repoCount: number, contex
  *  is `@name` for any caller that wants one. */
 export function mentionLabel(m: MentionRef, prs: PrRef[], repoCount: number, contextRepo?: string): string {
   return m.kind === "pr" ? prRefLabel(m.ref, prs, repoCount, contextRepo)
-    : m.kind === "agent" ? `@${m.ref.name}` : workstreamRefLabel(m.ref, repoCount, contextRepo);
+    : m.kind === "agent" ? `@${m.ref.name}` : m.kind === "task" ? taskMentionLabel(m.ref) : workstreamRefLabel(m.ref, repoCount, contextRepo);
 }
 
 /** The composer's "Sent to …" receipt after a send to recipient chips. */

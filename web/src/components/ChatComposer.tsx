@@ -8,6 +8,7 @@ import { ComposerAttachment } from "@/components/ComposerAttachment";
 import { Shortcut } from "@/components/ui/kbd";
 import { Tip } from "@/components/ui/tip";
 import { usePrRefs, useVoiceInput, useWorkstreamRefs } from "@/store";
+import { useTaskMentions } from "@/lib/useTasks";
 import { NO_WALK, appendQuote, filterMentions, filterSlashCommands, historyKey, historyStep, insertPrRef, listContinuation, mentionLabel, prTrigger, mentionGroups, quotePaste, removeSlashQuery, sentToLabel, slashActive, slashStep, slashTrigger, withSecretRefs, type AgentMention, type HistoryWalk, type MentionRef } from "@/workstream";
 import { lineVisualRow, scrollCaretIntoView } from "@/lib/caretRow";
 import { cn, PipContext } from "@/lib/utils";
@@ -186,7 +187,8 @@ export function ChatComposer({
   const pendingFocus = useRef(true);
   const listId = useId();
   const trig = prTrigger(value, caret);
-  const matches = trig && trig.start !== dismissedAt ? filterMentions(refs, wsRefs, trig.query, MENTION_GROUP_LIMIT, agents) : [];
+  const taskRefs = useTaskMentions(Boolean(trig));
+  const matches = trig && trig.start !== dismissedAt ? filterMentions(refs, wsRefs, trig.query, MENTION_GROUP_LIMIT, agents, taskRefs) : [];
   const picking = matches.length > 0;
   const activeIdx = Math.min(active, Math.max(0, matches.length - 1));
   const optionId = (i: number) => `${listId}-pr-${i}`;
@@ -636,7 +638,7 @@ export function ChatComposer({
       )}
       style={quick && rect ? { left: rect.left, bottom: (textRef.current?.ownerDocument.defaultView?.innerHeight ?? 0) - rect.top + 4, width: rect.width } : undefined}
     >
-    <ul id={listId} role="listbox" aria-label={agents?.length ? "Agents, workstreams and pull requests" : "Workstreams and pull requests"} className="max-h-64 overflow-y-auto">
+    <ul id={listId} role="listbox" aria-label={agents?.length ? "Agents, tasks, workstreams and pull requests" : "Tasks, workstreams and pull requests"} className="max-h-64 overflow-y-auto">
       {/* One group per kind under a small muted heading (the look of shadcn's CommandGroup heading).
           The options keep ONE flat index, so ↑/↓ moves across the groups and never stops on a heading. */}
       {mentionGroups(matches).map((g) => (
@@ -645,7 +647,7 @@ export function ChatComposer({
       <ul role="group" aria-labelledby={`${listId}-group-${g.kind}`}>
       {g.items.map(({ m, index: i }) => (
         <li
-          key={m.kind === "pr" ? `${m.ref.repo}#${m.ref.number}` : m.kind === "agent" ? `agent:${m.ref.name}` : `${m.ref.repo}/${m.ref.branch}`}
+          key={m.kind === "pr" ? `${m.ref.repo}#${m.ref.number}` : m.kind === "agent" ? `agent:${m.ref.name}` : m.kind === "task" ? `task:${m.ref.id}` : `${m.ref.repo}/${m.ref.branch}`}
           data-mention={m.kind}
           id={optionId(i)}
           role="option"
@@ -660,6 +662,12 @@ export function ChatComposer({
               <AgentPill name={m.ref.name} label={m.ref.displayName} />
               <span className="flex-1" />
               <span className="text-muted-foreground shrink-0 font-mono text-xs">@{m.ref.name}</span>
+            </>
+          ) : m.kind === "task" ? (
+            <>
+              <span className="text-muted-foreground shrink-0 font-mono text-xs">t{m.ref.id}</span>
+              <span className="min-w-0 flex-1 truncate">{m.ref.title}</span>
+              {m.ref.done && <span className="text-muted-foreground shrink-0 rounded border px-1 text-[10px]">done</span>}
             </>
           ) : m.kind === "pr" ? (
             <>

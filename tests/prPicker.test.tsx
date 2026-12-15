@@ -98,7 +98,7 @@ describe("workstream refs", () => {
     expect(insertPrRef("see @loc", 4, 8, "`web/orca/local-search-1a2b`")).toEqual({ text: "see `web/orca/local-search-1a2b` ", caret: 33 });
   });
   test("filterMentions: workstreams with no listed PR, then PRs (open, then merged); a workstream with a PR shows once", () => {
-    const label = (m: ReturnType<typeof filterMentions>[number]) => (m.kind === "pr" ? `#${m.ref.number}` : m.kind === "agent" ? `@${m.ref.name}` : m.ref.branch);
+    const label = (m: ReturnType<typeof filterMentions>[number]) => (m.kind === "pr" ? `#${m.ref.number}` : m.kind === "agent" ? `@${m.ref.name}` : m.kind === "task" ? `t${m.ref.id}` : m.ref.branch);
     expect(filterMentions(refs, wsRefs, "").map(label)).toEqual(["orca/local-search-1a2b", "rate-limits", "#6150", "#6101", "#42", "#6095", "#6090"]);
     expect(filterMentions(refs, wsRefs, "auth").map(label)).toEqual(["#6101", "#42"]); // auth-flow is #6101
     // Its PR not in the list (e.g. not polled yet): the workstream itself shows.
@@ -111,7 +111,7 @@ describe("workstream refs", () => {
   // #6361 "feat: add compare, date, pattern checks" didn't show for a query on the workstream title).
   const titleRefs: PrRef[] = [...refs, { repo: "web", number: 6361, title: "feat: add compare, date, pattern checks", state: "open" }];
   const titleWsRefs: WorkstreamRef[] = [...wsRefs, { repo: "web", branch: "orca/item-check-rules-9f3a21", title: "More item check rules", prNumber: 6361 }];
-  const label = (m: ReturnType<typeof filterMentions>[number]) => (m.kind === "pr" ? `#${m.ref.number}` : m.kind === "agent" ? `@${m.ref.name}` : m.ref.branch);
+  const label = (m: ReturnType<typeof filterMentions>[number]) => (m.kind === "pr" ? `#${m.ref.number}` : m.kind === "agent" ? `@${m.ref.name}` : m.kind === "task" ? `t${m.ref.id}` : m.ref.branch);
 
   test("filterMentions: a PR pick also matches its workstream's title", () => {
     expect(filterMentions(titleRefs, titleWsRefs, "more item").map(label)).toEqual(["#6361"]);
