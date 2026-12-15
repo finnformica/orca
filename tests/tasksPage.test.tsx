@@ -15,7 +15,7 @@ import { App } from "@/App";
 import { navigate } from "@/lib/route";
 import { addNewOpenAtom, orchestratorOpenAtom, orchestratorPrefillAtom, orchestratorTabAtom, quickAskOpenAtom } from "@/lib/atoms";
 import { endTypeahead } from "@/lib/orchestratorOpen";
-import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, mainReport, maintenanceRun, newestReport, parseTaskQuery, prsBesideAgents, readableLines, taskFacets, taskFinished, taskPrs, taskQueryString, taskStatus, taskSummary, tasksByAgent } from "@/lib/taskView";
+import { EMPTY_TASK_QUERY, agentKey, agentLabel, agentRef, agentRow, agentTarget, filterTasks, mainReport, maintenanceRun, newestReport, parseTaskQuery, prsBesideAgents, readableLines, taskFacets, taskFinished, taskPrs, taskQueryString, taskStatus, taskSummary, taskWhat, tasksByAgent } from "@/lib/taskView";
 import { OUTCOME_CONTRACT, outcomeSummary, parseAgentOutcome } from "../shared/agent";
 import { agentReportLine } from "@/workstream";
 import type { TaskView } from "../shared/tasks";
@@ -173,6 +173,11 @@ describe("tasks and agents, both ways (pure)", () => {
     expect(taskSummary({ shown: "awaiting delivery" }, [{ ...rep("w", 2, fixed), running: true }], false)?.what).toBe("CI red.");
     expect(taskSummary(done, [], false)).toBeUndefined();
     expect(readableLines("a\n\nb", 1)).toEqual(["a"]);
+    // The task's What is its title and first sentence when short, else the title, so Why and How still show.
+    expect(taskWhat({ title: "Cache", text: "Add a cache. Then more words." })).toBe("Cache: Add a cache.");
+    expect(taskWhat({ title: "Cache", text: "x".repeat(300) })).toBe("Cache");
+    expect(taskWhat({ title: "Cache", text: "Cache" })).toBe("Cache");
+    expect(taskWhat({ text: "y".repeat(300) })).toHaveLength(100);
   });
 
   test("a task whose last run is a CI fix: the summary is the main change, not the fix", () => {

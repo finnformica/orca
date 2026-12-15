@@ -236,12 +236,15 @@ export function taskSummary(
   return { what: a.what ?? b.what ?? taskWhat(t), why: a.why ?? b.why, how: a.how ?? b.how ?? (old || undefined), full };
 }
 
-/** The task's request in one line: its title, then the first readable line of its text when that says more. */
-function taskWhat(t: Partial<Pick<TaskView, "title" | "text">>): string | undefined {
+/** The task's request in one short line: its title, plus the first sentence of its text when that
+ *  says more and the whole fits in `WHAT_CHARS`, so Why and How still show inside the line clamp on
+ *  a phone. With no title: that sentence, cut to `WHAT_CHARS`. */
+const WHAT_CHARS = 100;
+export function taskWhat(t: Partial<Pick<TaskView, "title" | "text">>): string | undefined {
   const title = t.title?.trim() ?? "";
-  const first = readableLines(t.text ?? "", 1)[0] ?? "";
-  if (!first || first === title) return title || undefined;
-  return title ? `${title}: ${first}` : first;
+  const first = (readableLines(t.text ?? "", 1)[0] ?? "").match(/^.*?[.!?](?=\s|$)|^.*$/)![0]!.trim();
+  if (title) return first && first !== title && title.length + first.length + 2 <= WHAT_CHARS ? `${title}: ${first}` : title;
+  return first.length > WHAT_CHARS ? `${first.slice(0, WHAT_CHARS - 1).trimEnd()}…` : first || undefined;
 }
 
 /** A worker's report as markdown: the outcome, then its Decisions and Remaining. */
