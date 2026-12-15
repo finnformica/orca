@@ -16,6 +16,7 @@ import { usageExpandedAtom } from "@/lib/atoms";
 import { openTip } from "./tip";
 import * as centre from "@/lib/notificationStore";
 import { shapeCodexUsage, shapeUsage } from "../server/usage";
+import { USAGE_FIT_MARGIN_PX, usageChipsFit } from "@/workstream";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -760,4 +761,15 @@ test("the Usage card draws a weekly-only login: 'no 5-hour limit' in its 5-hour 
     "5-hour window no 5-hour limit — / —", "Weekly 6% / 100%", "Fable weekly 8% / 100%",
   ]);
   expect(group("login:ultra")!.querySelector("[data-slot='usage-state']")).toBeNull(); // ok: no state pill
+});
+
+test("the header's per-account chips collapse by the header's free width, not a breakpoint", () => {
+  const w = { fullW: 300, aggW: 60 };
+  // Shown chips stay while nothing truncates; a crowded header (a long crumb, a docked panel) collapses them.
+  expect(usageChipsFit({ ...w, expanded: true, crowded: false, slack: 0 })).toBe(true);
+  expect(usageChipsFit({ ...w, expanded: true, crowded: true, slack: 0 })).toBe(false);
+  // The aggregate chip expands only when the whole row fits with the margin to spare: no flap at the edge.
+  expect(usageChipsFit({ ...w, expanded: false, crowded: false, slack: 240 })).toBe(false);
+  expect(usageChipsFit({ ...w, expanded: false, crowded: false, slack: 240 + USAGE_FIT_MARGIN_PX })).toBe(true);
+  expect(usageChipsFit({ ...w, expanded: false, crowded: true, slack: 1000 })).toBe(false);
 });

@@ -3649,6 +3649,19 @@ export function headerAccounts(u: UsageReading | null, now = Date.now()): Header
   });
 }
 
+/** Whether the top bar shows the per-account chips (true) or the aggregate chip (false), from the
+ *  header's real widths, not a viewport breakpoint. `crowded`: a text in the header truncates (a long
+ *  breadcrumb, a docked panel) or the header overflows. `slack`: the free space the right group's
+ *  `ml-auto` takes now. `fullW` / `aggW`: the chip row's and the aggregate chip's widths. Shown chips
+ *  collapse once the header is crowded; the aggregate chip expands only when the row fits with a
+ *  margin to spare, so the two never flap at the edge. */
+export const USAGE_FIT_MARGIN_PX = 16;
+export function usageChipsFit(m: { expanded: boolean; crowded: boolean; slack: number; fullW: number; aggW: number }): boolean {
+  if (m.crowded) return false;
+  if (m.expanded) return true;
+  return m.slack >= m.fullW - m.aggW + USAGE_FIT_MARGIN_PX;
+}
+
 /** Usage zone by how much of an allowance is burned: fine, caution (≥75%), the red zone (≥90%). */
 export const usageZone = (pct: number): "ok" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok");
 
