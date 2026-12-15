@@ -13,6 +13,7 @@ import * as verbs from "../server/verbs";
 import type { OrcaConfig } from "../server/config";
 import { activityLines, type AgentStep, type AgentTurn } from "../shared/agent";
 import { steerContext, steerHookOutput, steerSegments, steerStep, steerableIndex, userMessageMode, type QueuedLike } from "../shared/yield";
+import { SCHEDULED_WAKE_MARKER } from "../shared/scheduledWake";
 import { chatItems } from "../web/src/workstream";
 import { installFakeGh, makeScratchRepo, setPrListFixture } from "./helpers";
 import { freshSchema, type TestDb } from "./pg";
@@ -65,6 +66,19 @@ describe("the steer rules", () => {
     const report = { source: "agents" as const, instruction: "[worker finished] web/x — done", startedAt: 1 };
     expect(chatItems([report]).map((i) => i.kind)).toEqual(["agents"]);
     expect(chatItems([{ ...report, steps: [steerStep("how is #12?")] }]).map((i) => i.kind)).toEqual(["turn"]);
+  });
+  // A steered message must never end up inside a collapsed card (#steered-message-never-folds):
+  // a scheduled wake or an outside message's wake is still its own collapsed row with nothing of
+  // yours in it, but the moment it carries a steered message it has to render in the open.
+  test("a scheduled wake stays 'fired' alone, but a steered message inside it opens as 'turn'", () => {
+    const fired = { instruction: `${SCHEDULED_WAKE_MARKER} w1 · at 2026-12-15 06:00 UTC\nCheck PR #12 CI`, startedAt: 1 };
+    expect(chatItems([fired]).map((i) => i.kind)).toEqual(["fired"]);
+    expect(chatItems([{ ...fired, steps: [steerStep("Automerging, please verify...")] }]).map((i) => i.kind)).toEqual(["turn"]);
+  });
+  test("an outside message stays 'integration' alone, but a steered message inside it opens as 'turn'", () => {
+    const outside = { instruction: "[external message] via discord · from Ana · grant: ask\n~~~external\nadd a cache\n~~~", startedAt: 1 };
+    expect(chatItems([outside]).map((i) => i.kind)).toEqual(["integration"]);
+    expect(chatItems([{ ...outside, steps: [steerStep("I want to add another dashboard...")] }]).map((i) => i.kind)).toEqual(["turn"]);
   });
   test("the portable transcript keeps a steered message", () => {
     expect(activityLines([steerStep("also fix the footer")])).toEqual(["User message mid-turn: also fix the footer"]);

@@ -4717,7 +4717,9 @@ const hasSteered = (t: Sourced): boolean => Boolean(t.steps?.some((s) => s.kind 
  *  one that finished with no text and no structured outcome — folds into one collapsed run with its
  *  neighbours; an outside message's wake, and a wake the agent fired on itself (a scheduled wake or a
  *  reflection pass), are each their own activity row (never your bubble, even when it holds the
- *  newest answer). `keepOut` is a turn that never folds into a block: the newest answer, which the
+ *  newest answer) — UNLESS a user message was steered into that same turn (hasSteered): such a turn
+ *  is always kind "turn", checked before outside/fired, so your steered message never sits inside a
+ *  collapsed card. `keepOut` is a turn that never folds into a block: the newest answer, which the
  *  chat always shows (see newestMessages). */
 export function chatItems<T extends Sourced>(turns: T[], keepOut?: T): ChatItem<T>[] {
   const out: ChatItem<T>[] = [];
@@ -4725,9 +4727,14 @@ export function chatItems<T extends Sourced>(turns: T[], keepOut?: T): ChatItem<
     const last = out[out.length - 1];
     const outside = integrationTurn(t);
     const fired = firedTurn(t);
-    if (outside) out.push({ kind: "integration", turn: t, messages: outside });
+    // A steered user message (shared/yield.ts) must never sit inside a collapsed card: the user's
+    // bubble has to show without a click, even on a wake that otherwise reads as an outside message
+    // or a fired one. So this check comes BEFORE outside/fired, not after — the bug this guards
+    // against (#steered-message-never-folds) hid a steered message inside a collapsed wake card.
+    if (hasSteered(t)) out.push({ kind: "turn", turn: t });
+    else if (outside) out.push({ kind: "integration", turn: t, messages: outside });
     else if (fired) out.push({ kind: "fired", turn: t, messages: fired });
-    else if (sourceOf(t) === "human" || t === keepOut || hasReply(t) || hasSteered(t)) out.push({ kind: "turn", turn: t });
+    else if (sourceOf(t) === "human" || t === keepOut || hasReply(t)) out.push({ kind: "turn", turn: t });
     else if (last?.kind === "agents") last.turns.push(t);
     else out.push({ kind: "agents", turns: [t] });
   }

@@ -96,7 +96,8 @@ mode is **steer**: the agent gets your message in the same turn and does not sto
 5. The agent answers you briefly and continues its work. If your message changes or replaces the
    work, the agent switches to it.
 6. The chat shows your message inside the running turn, and the agent's short answer under it.
-   There is no stopped turn.
+   There is no stopped turn. A turn with a steered message always opens in the chat. It never folds
+   into a collapsed wake card, even on a scheduled wake or an outside message's turn.
 
 The message stays in the queue and runs next, as before, when the hook cannot give it:
 
