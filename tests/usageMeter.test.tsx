@@ -658,7 +658,8 @@ test("the phone's header chip is the fleet mean across several logins, not any o
   expect(meter.textContent).toBe("50%"); // mean of 80/20 — not 80, not 20
   expect(meter.getAttribute("aria-label")).toBe("Claude usage — 5-hour window · 2 logins in rotation");
   expect(meter.className).toContain("md:hidden"); // the phone only
-  expect(headerMeter()!.className).toContain("max-md:hidden"); // the per-account row: desktop only
+  // The per-account row is desktop only: its fit box hides it (and the aggregate chip it collapses to).
+  expect(headerMeter()!.closest("[data-slot='header-usage-fit']")!.className).toContain("max-md:hidden");
 });
 
 test("the desktop header shows every hydra login as its own chip: name, current window percent, the reset in a Tip", async () => {
