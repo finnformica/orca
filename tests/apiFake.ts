@@ -313,6 +313,16 @@ mock.module("@/api", () => ({
       if (!t) throw new Error(`no task t${id}`);
       return { task: t };
     },
+    // The bridge's /api/tasks/<id>/reports: each linked non-named agent's newest turns, from turnsData
+    // (by repo::branch here; by workstream id on the bridge, so an archived worker answers too).
+    taskReports: async (id: number) => {
+      const t = apiFake.tasksData.find((x) => x.id === id);
+      if (!t) throw new Error(`no task t${id}`);
+      return { reports: t.agents.filter((a) => a.repo !== "@orca").map((a) => ({
+        workstreamId: a.workstreamId, repo: a.repo, branch: a.branch,
+        turns: ((apiFake.turnsData.get(`${a.repo}::${a.branch}`) ?? []) as AgentTurn[]).slice(-5),
+      })) };
+    },
     createTask: async (body: { title: string; text?: string; kind?: TaskView["kind"]; repo?: string }) => {
       apiFake.taskCalls.push(["create", body]);
       const now = Date.now();

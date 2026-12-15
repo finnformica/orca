@@ -9,7 +9,12 @@ export type AgentOutcome = {
   decisions: string[];
   remaining: string[];
   commits: string[];
+  /** The `What:` / `Why:` / `How:` lines that open the Outcome section (OUTCOME_CONTRACT): the
+   *  problem, its cause and the fix. Absent on a report from before the lines were asked for. */
+  summary?: OutcomeSummary;
 };
+/** The three short lines of a report: what the issue was, why it happened, how it was resolved. */
+export type OutcomeSummary = { what?: string; why?: string; how?: string };
 
 /** One step of an agent's run — what it said, thought, or did — stored as a content part, the way a
  *  model message carries it: a tool call keeps its id and FULL input, a result keeps the id of the
@@ -296,15 +301,41 @@ export function parseAgentOutcome(raw: string): AgentOutcome | undefined {
     remaining: sectionValue((sections.get("remaining") ?? []).join("\n")),
     commits: sectionValue((sections.get("commits") ?? []).join("\n")),
   };
+  const summary = outcomeSummary(outcome);
+  if (summary) parsed.summary = summary;
   return parsed.outcome || parsed.verification.length || parsed.decisions.length || parsed.remaining.length || parsed.commits.length
     ? parsed
     : undefined;
 }
 
+// One `What:` / `Why:` / `How:` line, as a bullet or not, its label bold or not.
+const SUMMARY_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?(what|why|how)\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/i;
+
+/** The `What:` / `Why:` / `How:` lines of an Outcome section. An indented line under one continues
+ *  it; any other line ends it. undefined when the text has none of the three. */
+export function outcomeSummary(text: string): OutcomeSummary | undefined {
+  const out: OutcomeSummary = {};
+  let field: keyof OutcomeSummary | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(SUMMARY_LINE);
+    if (m) {
+      field = m[1]!.toLowerCase() as keyof OutcomeSummary;
+      const v = m[2]!.replace(/(?:\*\*|__)\s*$/, "").trim();
+      if (v) out[field] = v;
+      else delete out[field];
+    } else if (field && /^\s/.test(line) && line.trim()) out[field] = [out[field], line.trim()].filter(Boolean).join(" ");
+    else field = undefined;
+  }
+  return out.what || out.why || out.how ? out : undefined;
+}
+
 export const OUTCOME_CONTRACT = [
   "End your final response with these sections. Keep each section short.",
   "## Outcome",
-  "Describe what changed or what you found.",
+  "What: the problem or the request, in one line.",
+  "Why: the cause of the problem, or the reason for the request, in one line.",
+  "How: what you changed or found, in one line. Name the PR when there is one.",
+  "Then describe what changed or what you found.",
   "## Verification",
   "- List each command or check that you ran, and its result.",
   "## Decisions",

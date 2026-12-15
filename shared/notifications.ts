@@ -156,7 +156,7 @@ export function runNotification(run: {
     return { ...base, kind: "needs_input", key: `run:${run.runId}:needs_input`, body: oneLine(last) };
   }
   if (run.orchestrator || run.continued) return undefined;
-  return { ...base, kind: "finished", key: `run:${run.runId}:finished`, body: oneLine(run.outcome?.outcome || run.response || "Done.") };
+  return { ...base, kind: "finished", key: `run:${run.runId}:finished`, body: oneLine(run.outcome?.summary?.how || run.outcome?.outcome || run.response || "Done.") }; // the How line says what changed
 }
 
 /** Orca's check failed over a run's commit. Separate from the run's own notification: a run can be

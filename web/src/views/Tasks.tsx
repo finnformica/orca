@@ -21,9 +21,10 @@ import { agentReportLine, ago, rowTone } from "../workstream";
 import { diffTotals, parseDiff } from "../diff";
 import { statusLabel, type TaskAgentLink, type TaskPrLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { agentSide, sideLabel } from "../../../shared/rooms";
+import { AGENTS_REPO } from "../../../shared/integrations";
 import {
-  EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, parseTaskQuery, prStateLabel,
-  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, type TaskQuery,
+  EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prStateLabel,
+  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery,
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
@@ -397,7 +398,10 @@ export function TaskPage({ id }: { id: number }) {
           {t.doneAt && <span>done {ago(t.doneAt)}</span>}
         </div>
       </div>
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+      <TaskSummaryCard t={t} prs={prs} />
+      {/* The page's width, not the viewport's (a docked panel narrows it too): narrow, Agents and PRs
+          go under the request and the report in one column. */}
+      <div className="grid grid-cols-1 gap-5 @min-[62rem]/page:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]" data-slot="task-columns">
         <div className="min-w-0 space-y-5">
           <VCard title="Request" slot="task-text" bodyClass="px-4 py-3 text-[13px]">
             {t.text.trim() ? <Markdown>{t.text}</Markdown> : <p className="text-muted-foreground">No text.</p>}
@@ -436,6 +440,77 @@ export function TaskPage({ id }: { id: number }) {
       {finishing && <DoneDialog t={t} onClose={() => setFinishing(false)}
         onDone={async (body) => { if (await act("Mark done", () => api.updateTask(t.id, { status: "done", ...body }))) setFinishing(false); }} />}
     </div>
+  );
+}
+
+/** The outcome summary (`taskSummary`): What / Why / How in three short lines, with the task's PRs on
+ *  the How line, and Show full report for every source. Each worker's and errand's report is its
+ *  newest turns (`/api/tasks/<id>/reports`, by workstream id), so a reaped, archived worker counts. */
+function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
+  const rows = useWorkstreams();
+  const [open, setOpen] = useState(false);
+  const agents = t.agents.filter((a) => a.repo !== AGENTS_REPO);
+  // A run that starts or ends changes a board row, and so the key: the reports are read again.
+  const live = agents.map((a) => agentRow(a, rows)?.agentStatus ?? "").join(",");
+  const read = useQuery({
+    queryKey: ["task-reports", t.id, t.updatedAt, agents.length, live],
+    queryFn: () => api.taskReports(t.id).then((r) => r.reports), enabled: agents.length > 0, staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  }, queryClient);
+  const reports = (read.data ?? []).flatMap((r) => {
+    const a = agents.find((x) => x.workstreamId === r.workstreamId);
+    const rep = a && newestReport(agentLabel(a, rows), r.turns);
+    return rep ? [rep] : [];
+  });
+  const running = agents.some((a) => agentRow(a, rows)?.agentStatus === "running");
+  const sum = taskSummary(t, reports, running);
+  if (!sum) return null;
+  const prChips = prs.length > 0 && (
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1" data-slot="task-summary-prs">
+      {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
+    </span>
+  );
+  const structured = sum.what || sum.why || sum.how;
+  return (
+    <VCard title="Summary" slot="task-summary" bodyClass="px-4 py-3 text-[13px]"
+      aside={<Button variant="ghost" size="sm" className="h-7 text-[13px]" data-slot="task-summary-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide full report" : "Show full report"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+      </Button>}>
+      {structured ? (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5" data-slot="task-summary-lines">
+          <SummaryLine label="What" text={sum.what} />
+          <SummaryLine label="Why" text={sum.why} />
+          <SummaryLine label="How" text={sum.how} extra={prChips} />
+        </dl>
+      ) : (
+        <div className="space-y-1.5" data-slot="task-summary-lines">
+          {sum.lines.map((l, i) => <p key={i} className="truncate">{l}</p>)}
+          {prChips && <div className="text-muted-foreground text-xs">{prChips}</div>}
+        </div>
+      )}
+      {open && (
+        <div className="mt-3 space-y-4 border-t pt-3" data-slot="task-summary-full">
+          {sum.full.map((f, i) => (
+            <div key={i} className="min-w-0 space-y-1">
+              <p className="text-muted-foreground text-xs">{f.label}</p>
+              <Markdown>{f.body}</Markdown>
+            </div>
+          ))}
+        </div>
+      )}
+    </VCard>
+  );
+}
+
+function SummaryLine({ label, text, extra }: { label: string; text?: string; extra?: ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground text-xs">{label}</dt>
+      <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1" data-slot={`task-summary-${label.toLowerCase()}`}>
+        <span className={cn("min-w-0 truncate", !text && "text-muted-foreground")}>{text || "Not in the report."}</span>
+        {extra && <span className="text-muted-foreground text-xs">{extra}</span>}
+      </dd>
+    </>
   );
 }
 

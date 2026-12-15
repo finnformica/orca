@@ -1,7 +1,12 @@
 // The tasks API (docs/design/task-first.md §10). Postgres only, so any instance answers; never
 // forwarded. A change here is the user's (`linked_by` = "user"); agents use `orca task`.
+import * as db from "./db";
 import * as tasks from "./tasks";
 import { parseTaskId, parseTaskKind, parseTaskStatus } from "../shared/tasks";
+import { AGENTS_REPO } from "../shared/integrations";
+
+/** How many of an agent's newest turns `/reports` sends: enough to pass a turn with no text. */
+const REPORT_TURNS = 5;
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -38,13 +43,28 @@ export async function handleTasks(req: Request, url: URL, body: Record<string, u
       });
       return json({ task: t });
     }
-    const m = p.match(/^\/api\/tasks\/([^/]+)(\/link)?$/);
+    const m = p.match(/^\/api\/tasks\/([^/]+)(\/link|\/reports)?$/);
     const id = m ? parseTaskId(m[1]) : undefined;
     if (!m || id === undefined) return json({ error: "not found" }, 404);
     if (req.method === "GET" && !m[2]) {
       const t = await tasks.get(id);
       return t ? json({ task: t }) : json({ error: `no task t${id}` }, 404);
     }
+    // Each linked worker's and errand's newest turns, for the task page's outcome summary. By
+    // workstream id, so an archived worker (a merged task's) still answers; `/api/turns` reads only
+    // live branches. A named agent's chat is not about this task alone: it is left out. No prompt,
+    // no steps: the summary reads only the reply and its structured outcome.
+    if (req.method === "GET" && m[2] === "/reports") {
+      const t = await tasks.get(id);
+      if (!t) return json({ error: `no task t${id}` }, 404);
+      const reports = await Promise.all(t.agents.filter((a) => a.repo !== AGENTS_REPO).map(async (a) => ({
+        workstreamId: a.workstreamId, repo: a.repo, branch: a.branch,
+        turns: (await db.conversationTurns(a.workstreamId)).slice(-REPORT_TURNS)
+          .map(({ startedAt, finishedAt, response, structured }) => ({ startedAt, finishedAt, response, structured })),
+      })));
+      return json({ reports });
+    }
+    if (m[2] === "/reports") return json({ error: "method not allowed" }, 405);
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
     if (m[2]) {
       return json({ task: await tasks.link(id, { agents: list(body.agents), prs: list(body.prs), remove: body.remove === true, by: "user" }) });
