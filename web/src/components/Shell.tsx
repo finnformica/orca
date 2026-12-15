@@ -22,7 +22,7 @@ import { navigate, useRoute, type Route } from "@/lib/route";
 import { addNewOpenAtom, agentQueryAtom, instanceScopeAtom, paletteOpenAtom, repoFilterAtom, shortcutsHelpOpenAtom } from "@/lib/atoms";
 import { pageShortcut, shortcutKeys } from "@/lib/shortcuts";
 import { CommandPalette, Shortcuts, ShortcutsHelp } from "@/components/CommandPalette";
-import { ActivityDot, AskOrchestrator, useOrchestrator, useOrchestratorActivity } from "@/components/Terminal";
+import { ActivityDot, useOrchestrator, useOrchestratorActivity } from "@/components/Terminal";
 import { QuickAsk } from "@/components/QuickAsk";
 import { SLIDE_MS } from "@/components/SidePanel";
 import { dockClipElementAtom, dockElementAtom, dockWidthAtom, noteDockMotion, useNavToggle } from "@/lib/dock";
@@ -218,12 +218,8 @@ export function Shell({ crumbs, sidebarActions, children }: {
           <nav aria-label="Breadcrumb" className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm max-md:min-w-[4.5rem]">{crumbs}</nav>
           {/* The phone keeps only the aggregate usage chip; the desktop's per-account row is on the right. */}
           <span className="contents max-md:ml-auto max-md:flex max-md:shrink-0 max-md:items-center max-md:gap-2"><BridgeLabel /><StaleIndicator /><HeaderUsagePhone /></span>
-          {/* A reserved slot, not a margin on whichever of these happens to render first: the usage
-              meter is absent while loading or with nothing signed in, and ml-auto on it alone left
-              "Ask the orchestrator" stuck against the breadcrumbs until the meter appeared. */}
           <div className="ml-auto flex shrink-0 items-center gap-3 max-md:hidden">
             <HeaderUsageMeter />
-            <AskOrchestrator />
           </div>
         </header>
         <DatabaseBanner />

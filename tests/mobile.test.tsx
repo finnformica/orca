@@ -219,7 +219,6 @@ describe("the phone layout (390px, touch)", () => {
     expect(bar.className).toContain("md:hidden"); // never on a desktop-width screen
     expect(bar.className).toContain("safe-area-inset-bottom");
     expect($('[data-slot="topbar-mark"]')!.className).toContain("md:hidden");
-    expect($('[data-slot="ask-orchestrator"]')!.className).toContain("max-md:hidden");
     expect($('[data-slot="header-usage"]')!.className).toContain("max-md:hidden"); // doesn't fit the phone's top bar either
     expect($('[data-slot="header-usage-phone"]')!.className).toContain("md:hidden"); // the phone keeps only the aggregate chip
     expect($('[data-slot="header-usage-phone"]')!.textContent).toBe("38%");
@@ -244,8 +243,6 @@ describe("the phone layout (390px, touch)", () => {
     const crumbs = bar.querySelector('nav[aria-label="Breadcrumb"]')!;
     expect(cls(crumbs)).toEqual(expect.arrayContaining(["min-w-0", "max-md:min-w-[4.5rem]"]));
     expect(crumbs.textContent).toContain("Agents");
-    // Hidden on a phone, as before: the bottom bar's Orchestrator replaces both.
-    expect(cls($('[data-slot="ask-orchestrator"]')!.parentElement)).toContain("max-md:hidden");
     // The bridge label keeps its icon and colour; its text is for a screen reader only.
     const label = document.createElement("div");
     document.body.appendChild(label);
@@ -963,10 +960,9 @@ describe("the desktop layout is untouched", () => {
     expect($('[data-slot="quick-ask-pill"]')).not.toBeNull(); // the desktop has the quick-ask pill…
   });
 
-  test("autofocus is unchanged: opening the orchestrator from the top bar still focuses its composer", async () => {
+  test("autofocus is unchanged: opening the orchestrator with the O key still focuses its composer", async () => {
     await mount("/", false);
-    await click($('[data-slot="ask-orchestrator"]')!);
-    await act(async () => { await flush(); await flush(); });
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true })); await flush(); await flush(); });
     expect(document.activeElement).toBe($('[data-slot="orchestrator-panel"] textarea'));
   });
 });

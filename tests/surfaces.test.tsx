@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { getDefaultStore } from "jotai";
 import { apiFake } from "./apiFake";
 import * as store from "@/store";
-import { AskOrchestrator, OrchestratorPanel } from "@/components/Terminal";
+import { OrchestratorPanel } from "@/components/Terminal";
 import { Dock } from "@/components/Shell";
 import { orchestratorOpenAtom } from "@/lib/atoms";
 import { Button } from "@/components/ui/button";
@@ -39,7 +39,7 @@ test("S1: the orchestrator's dock, panel, header and chat log share the page sur
   apiFake.turnsData.set("@orca::orchestrator", [{ id: "run-1", provider: "claude", instruction: "hi", prompt: "p", response: "Hello.", startedAt: 1, finishedAt: 2 }]);
   container = document.createElement("div");
   document.body.appendChild(container);
-  await act(async () => { root = createRoot(container!); root.render(<><AskOrchestrator /><Dock /><OrchestratorPanel /></>); await flush(); });
+  await act(async () => { root = createRoot(container!); root.render(<><Dock /><OrchestratorPanel /></>); await flush(); });
   await act(async () => { getDefaultStore().set(orchestratorOpenAtom, true); await flush(); await flush(); });
   const panel = container.querySelector<HTMLElement>('[data-slot="orchestrator-panel"]')!;
   const dock = container.querySelector<HTMLElement>('[data-slot="dock"]')!;
