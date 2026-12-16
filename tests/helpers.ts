@@ -164,7 +164,7 @@ async function fakeRest(req: Request, url: URL): Promise<Response> {
       head: { ref: fx.headRefName ?? "", sha: fx.headRefOid ?? "" }, base: { ref: fx.baseRefName ?? "main" },
     });
   }
-  if (/\/issues\/\d+\/labels$/.test(p)) return json([]);
+  if (/\/issues\/\d+\/labels$/.test(p)) return env("ORCA_GH_LABEL_FAIL") ? json({ message: "Label does not exist" }, 404) : json([]);
   return json({ message: `fake-github: unhandled ${req.method} ${path}` }, 404);
 }
 

@@ -404,8 +404,19 @@ export async function openWorkerPr(repo: RepoConfig, branch: string, worktreePat
     title, base: repo.baseBranch, head: branch,
     body: workerPrBody({ ...result, commits: commits.map((c) => c.subject).reverse() }), // changeSummary is newest-first
   });
+  for (const name of defaultPrLabels(repo)) {
+    await gh.addLabel(repo.repoPath, pr.number, name).catch((e) => console.warn(`orca: PR #${pr.number} label "${name}": ${(e as Error).message}`));
+  }
   await prShots.attachPrShots(repo, branch, { pr: pr.number }).catch((e) => console.warn(`orca: PR #${pr.number} screenshots: ${(e as Error).message}`));
   return pr;
+}
+
+/** The labels an auto-opened PR gets with nobody to toggle them: every `prLabels` entry marked
+ *  `default: true`, else the repo's `previewLabel` when `prLabels` is not configured at all — the
+ *  Promote-to-PR menu's own default selection (`WorkstreamActions.tsx`), applied here too. */
+export function defaultPrLabels(repo: RepoConfig): string[] {
+  if (repo.prLabels) return repo.prLabels.filter((l) => l.default).map((l) => l.name);
+  return repo.previewLabel ? [repo.previewLabel] : [];
 }
 
 /** Move a workstream's worktree from THIS instance to another. The branch goes up to origin, the
