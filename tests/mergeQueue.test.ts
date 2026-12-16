@@ -230,6 +230,55 @@ test("M5: auto-PR opens a finished worker's branch as a ready PR, titled from th
   await rm(remote, { recursive: true, force: true });
 });
 
+test("M5b: auto-PR applies the repo's default labels, and a failed label never blocks the PR", async () => {
+  const remote = join(await mkdtemp(join(tmpdir(), "orca-origin-")), "origin.git");
+  await run(["git", "clone", "-q", "--bare", repoPath, remote]);
+  await run(["git", "-C", repoPath, "remote", "add", "origin", remote]);
+  await run(["git", "-C", repoPath, "fetch", "origin"]);
+  const commit = async (branch: string, file: string) => {
+    const wt = join(repoPath, ".wt", branch);
+    await run(["git", "-C", repoPath, "worktree", "add", "-b", branch, wt]);
+    await writeFile(join(wt, file), "export {};\n");
+    await run(["git", "-C", wt, "add", "."]);
+    await run(["git", "-C", wt, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", `Add ${file}`]);
+    return wt;
+  };
+  const labelsOn = async (pr: number) => (await ghArgs()).split("\n")
+    .filter((l) => l.startsWith(`POST /repos/acme/app/issues/${pr}/labels `))
+    .flatMap((l) => (JSON.parse(l.slice(`POST /repos/acme/app/issues/${pr}/labels `.length)) as { labels: string[] }).labels);
+
+  // `prLabels` with `default: true` adds exactly that label; one with no `default` is left alone.
+  const r1 = { ...repo({ autoPr: true }), prLabels: [{ name: "preview", default: true }, { name: "needs-review" }] };
+  const wt1 = await commit("feat-a", "a.ts");
+  await db.patchEnrichment("r", "feat-a", { title: "A" });
+  process.env.ORCA_PR_NUMBER = "201";
+  expect((await verbs.openWorkerPr(r1, "feat-a", wt1, { response: "done" }))?.number).toBe(201);
+  expect(await labelsOn(201)).toEqual(["preview"]);
+
+  // No `prLabels` and no `previewLabel`: no label call at all.
+  const r2 = repo({ autoPr: true });
+  const wt2 = await commit("feat-b", "b.ts");
+  await db.patchEnrichment("r", "feat-b", { title: "B" });
+  process.env.ORCA_PR_NUMBER = "202";
+  expect((await verbs.openWorkerPr(r2, "feat-b", wt2, { response: "done" }))?.number).toBe(202);
+  expect(await labelsOn(202)).toEqual([]);
+
+  // A label call that fails is warned about, never thrown — the PR is still returned.
+  const r3 = { ...repo({ autoPr: true }), prLabels: [{ name: "preview", default: true }] };
+  const wt3 = await commit("feat-c", "c.ts");
+  await db.patchEnrichment("r", "feat-c", { title: "C" });
+  process.env.ORCA_PR_NUMBER = "203";
+  process.env.ORCA_GH_LABEL_FAIL = "1";
+  try {
+    expect((await verbs.openWorkerPr(r3, "feat-c", wt3, { response: "done" }))?.number).toBe(203);
+  } finally {
+    delete process.env.ORCA_GH_LABEL_FAIL;
+  }
+
+  delete process.env.ORCA_PR_NUMBER;
+  await rm(remote, { recursive: true, force: true });
+});
+
 test("M6: the policy is pure, and lives in the repo's config document", () => {
   expect(pathMatches("deploy/orca.service", "deploy/")).toBe(true);
   expect(pathMatches("deploy/orca.service", "deploy")).toBe(true);
