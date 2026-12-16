@@ -183,7 +183,7 @@ ${OK}`);
   expect(wake!.instruction).toStartWith(`${WORKER_EVENT_MARKER} r/${branch} "Add cache" — done`);
   expect(wake!.instruction).toContain(`Branch changed: the worktree is now on picker-fix, not ${branch}. Orca tracks r/picker-fix as this workstream`);
   expect(wake!.instruction).toContain("Orca opened PR #123 from picker-fix: https://github.com/acme/app/pull/123");
-  expect(isWorkerProblem(wake!.instruction)).toBe(false); // the extra lines keep a clean finish clean
+  expect(isWorkerProblem(wake!.instruction ?? "")).toBe(false); // the extra lines keep a clean finish clean
   // The new branch went to origin; the old one did not.
   expect(await run(["git", "-C", origin, "branch", "--list", "picker-fix"])).toContain("picker-fix");
   expect(await run(["git", "-C", origin, "branch", "--list", branch])).toBe("");
