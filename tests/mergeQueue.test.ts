@@ -230,6 +230,71 @@ test("M5: auto-PR opens a finished worker's branch as a ready PR, titled from th
   await rm(remote, { recursive: true, force: true });
 });
 
+test("M5b: auto-PR opens from the branch the worker left checked out, never from a merged branch or one with nothing new", async () => {
+  // factory-controlled-test 2026-12-16: PR #1637 (orca/mapping-change-prompt-f0363e) merged, the worker
+  // put its follow-up on a NEW branch from origin/main and pushed only that, and Orca opened #1646 and
+  // #1648 from the old branch, which held only the merged commits.
+  const remote = join(await mkdtemp(join(tmpdir(), "orca-origin-")), "origin.git");
+  await run(["git", "clone", "-q", "--bare", repoPath, remote]);
+  await run(["git", "-C", repoPath, "remote", "add", "origin", remote]);
+  await run(["git", "-C", repoPath, "fetch", "-q", "origin"]);
+  const r = repo({ autoPr: true });
+  const wt = join(r.worktreeRoot, "feat");
+  await run(["git", "-C", repoPath, "worktree", "add", "-b", "feat", wt]);
+  const grant = { level: "work", repos: ["r"] };
+  await db.patchEnrichment("r", "feat", { title: "Add cache", orchestrated: true, sessionId: "s-1", agentProvider: "claude", preferredModel: "claude-opus-5-5", grantScope: grant });
+  const commit = async (dir: string, file: string, subject: string) => {
+    await writeFile(join(dir, file), "export {};\n");
+    await run(["git", "-C", dir, "add", file]); // only the file: the worktrees live under repoPath
+    await run(["git", "-C", dir, "commit", "-qm", subject]);
+  };
+  await commit(wt, "cache.ts", "Add the cache");
+  await run(["git", "-C", wt, "push", "-q", "-u", "origin", "feat"]);
+  const mergedTip = await git.headSha(wt);
+  // PR #123 squash-merges: main gets the same change as one commit of its own.
+  await commit(repoPath, "cache.ts", "Add the cache (#123)");
+  await run(["git", "-C", repoPath, "push", "-q", "origin", "main"]);
+  await run(["git", "-C", repoPath, "fetch", "-q", "origin"]);
+  const posts = async () => (await ghArgs()).split("\n").filter((l) => l.startsWith("POST /repos/acme/app/pulls "));
+  // Every commit of feat is in main by patch id: no PR, even with no PR on record.
+  expect(await verbs.openWorkerPr(r, "feat", wt, { response: "nothing new" })).toBeUndefined();
+  expect(await posts()).toEqual([]);
+  const merged = { number: 123, title: "Add cache", headRefName: "feat", headRefOid: mergedTip, baseRefName: "main", url: "u", state: "MERGED", mergedAt: new Date().toISOString(), isDraft: false, author: { login: "me" } };
+  await setDonePrListFixture([merged]);
+  await setViewFixture(merged);
+
+  // The worker moves to a new branch from origin/main and commits the fix there.
+  await run(["git", "-C", wt, "checkout", "-q", "-b", "fix", "origin/main"]);
+  await commit(wt, "picker.ts", "Accept the mapping picker");
+  const opened = await verbs.openWorkerPr(r, "feat", wt, { response: "fixed" });
+  expect(opened).toMatchObject({ number: 123, head: "fix" });
+  const [line] = await posts();
+  const create = JSON.parse(line!.slice("POST /repos/acme/app/pulls ".length)) as { base: string; head: string; title: string; body: string };
+  // Not the old card's title: that one names the merged work. The new commit names this one.
+  expect(create).toMatchObject({ base: "main", head: "fix", title: "Accept the mapping picker" });
+  expect(create.body).toContain("## Commits\n- Accept the mapping picker\n");
+  expect(create.body).not.toContain("Add the cache");
+  expect(await run(["git", "-C", remote, "branch", "--list", "fix"])).toContain("fix"); // pushed, so GitHub has a head
+
+  // The card and later sends follow the new branch: same worktree, session, model and grant.
+  expect(await verbs.followMovedBranch(r, "feat", wt)).toBe("fix");
+  expect((await db.enrichment("r")).fix).toMatchObject({ orchestrated: true, sessionId: "s-1", agentProvider: "claude", preferredModel: "claude-opus-5-5", grantScope: grant, movedFromBranch: "feat" });
+  expect(await verbs.ensureWorktree(r, "fix")).toBe(wt);
+  expect(await verbs.followMovedBranch(r, "fix", wt)).toBeUndefined(); // on its own branch: nothing to follow
+
+  // Back on the merged branch, with main merged in so its tip is not the merged head: no second PR.
+  await run(["git", "-C", wt, "checkout", "-q", "feat"]);
+  await run(["git", "-C", wt, "merge", "-q", "--no-edit", "origin/main"]);
+  expect(await git.headSha(wt)).not.toBe(mergedTip);
+  expect(await verbs.openWorkerPr(r, "feat", wt, { response: "again" })).toBeUndefined();
+  // A branch with no commit beyond the base: no PR.
+  await run(["git", "-C", wt, "checkout", "-q", "-b", "empty", "origin/main"]);
+  expect(await verbs.openWorkerPr(r, "feat", wt, { response: "empty" })).toBeUndefined();
+  expect(await posts()).toHaveLength(1);
+  delete process.env.ORCA_PRLIST_DONE_FIXTURE;
+  await rm(remote, { recursive: true, force: true });
+});
+
 test("M6: the policy is pure, and lives in the repo's config document", () => {
   expect(pathMatches("deploy/orca.service", "deploy/")).toBe(true);
   expect(pathMatches("deploy/orca.service", "deploy")).toBe(true);

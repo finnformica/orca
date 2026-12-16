@@ -384,28 +384,58 @@ export async function placement(
   return repo.runsOn ?? db.instanceName();
 }
 
+/** What makes a branch the same workstream: hearing back from it, its session and provider, its
+ *  model and its grant (a scoped worker stays scoped on the new branch). */
+const FOLLOW_FIELDS = ["orchestrated", "sessionId", "agentProvider", "preferredModel", "preferredProvider", "grantScope"] as const;
+
+/** A worker that left its worktree on another branch (2026-12-16: a fix on a new branch from
+ *  origin/main): the board lists the worktree by its branch, and a send finds it by branch
+ *  (`ensureWorktree`). So the new branch takes the workstream's fields it does not have yet, and
+ *  `movedFromBranch`. Returns the new branch, or nothing when the worktree is on `branch`, the base
+ *  or a detached HEAD. The turns stay under the old branch. */
+export async function followMovedBranch(repo: RepoConfig, branch: string, worktreePath: string): Promise<string | undefined> {
+  const now = await git.currentBranch(worktreePath);
+  if (!now || now === branch || now === repo.baseBranch) return undefined;
+  const all = await db.enrichment(repo.name);
+  const from = all[branch] ?? {}, to = all[now] ?? {};
+  const fields: db.Fields = { movedFromBranch: branch };
+  for (const k of FOLLOW_FIELDS) if (from[k] !== undefined && from[k] !== null && to[k] === undefined) fields[k] = from[k];
+  await db.patchEnrichment(repo.name, now, fields);
+  return now;
+}
+
 /** Open the PR for a finished worker's branch (the repo's `mergePolicy.autoPr`): title from the
  *  workstream, body from the worker's outcome and its commits, ready for review — not a draft, so the
- *  merge queue can take it. Nothing when the repo has no remote, the branch already has a PR, it
- *  has no commits of its own, or its last PR merged at this tip (`duplicatePrBlock`). */
-export async function openWorkerPr(repo: RepoConfig, branch: string, worktreePath: string, result: { outcome?: AgentOutcome; response?: string }): Promise<{ number: number; url: string } | undefined> {
+ *  merge queue can take it. The head is the branch checked out in the worktree, which is `branch`
+ *  unless the worker moved to a new one (2026-12-16: a fix on a new branch from origin/main, and
+ *  Orca opened PRs from the old, merged branch). Nothing when the repo has no remote, the head is the
+ *  base or already has an open PR, or it has no commit a PR would carry (`git.newCommits`: none past
+ *  base by id or patch id, none at or under its last merged PR's head — `duplicatePrBlock`). */
+export async function openWorkerPr(repo: RepoConfig, branch: string, worktreePath: string, result: { outcome?: AgentOutcome; response?: string }): Promise<{ number: number; url: string; head: string } | undefined> {
   if (!(await git.hasRemote(repo.repoPath))) return undefined;
-  if ((await prSync.openPrs(repo)).some((p) => p.branch === branch)) return undefined; // the database's PR state; a stale miss makes GitHub refuse the create
+  const head = (await git.currentBranch(worktreePath)) ?? branch; // a detached HEAD: the workstream's own branch
+  if (head === repo.baseBranch) return undefined;
+  if ((await prSync.openPrs(repo)).some((p) => p.branch === head)) return undefined; // the database's PR state; a stale miss makes GitHub refuse the create
   const base = await git.resolveBase(repo.repoPath, repo.baseBranch);
-  const { commits } = await git.changeSummary(worktreePath, base);
+  const ref = `refs/heads/${head}`;
+  let commits = await git.newCommits(worktreePath, base, ref);
   if (!commits.length) return undefined;
+  // A branch whose last PR merged: only the commits since its merged head are new work.
+  const last = await gh.latestPrForBranch(worktreePath, head);
+  if (last?.state === "MERGED" && last.head) commits = await git.newCommits(worktreePath, base, ref, last.head);
+  if (!commits.length) { console.log(`orca: no PR opened for ${repo.name}/${head}: no commit since PR #${last!.number} merged`); return undefined; }
   // A squash merge leaves the branch ahead of base: with no commit since the merge, a new PR is a duplicate.
-  const block = duplicatePrBlock(await gh.latestPrForBranch(worktreePath, branch), await git.headSha(worktreePath));
-  if (block) { console.log(`orca: no PR opened for ${repo.name}/${branch}: ${block}`); return undefined; }
-  const e = (await db.enrichment(repo.name))[branch] ?? {};
-  const title = (typeof e.title === "string" && e.title.trim()) || branch;
-  await git.pushBranch(worktreePath, branch);
+  const block = duplicatePrBlock(last, await git.headSha(worktreePath, ref));
+  if (block) { console.log(`orca: no PR opened for ${repo.name}/${head}: ${block}`); return undefined; }
+  const e = (await db.enrichment(repo.name))[head] ?? {};
+  const title = (typeof e.title === "string" && e.title.trim()) || commits[0]!.subject.trim() || head;
+  await git.pushBranch(worktreePath, head);
   const pr = await gh.createPr(worktreePath, {
-    title, base: repo.baseBranch, head: branch,
-    body: workerPrBody({ ...result, commits: commits.map((c) => c.subject).reverse() }), // changeSummary is newest-first
+    title, base: repo.baseBranch, head,
+    body: workerPrBody({ ...result, commits: commits.map((c) => c.subject) }), // newCommits is oldest-first
   });
   await prShots.attachPrShots(repo, branch, { pr: pr.number }).catch((e) => console.warn(`orca: PR #${pr.number} screenshots: ${(e as Error).message}`));
-  return pr;
+  return { ...pr, head };
 }
 
 /** Move a workstream's worktree from THIS instance to another. The branch goes up to origin, the

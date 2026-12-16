@@ -1653,6 +1653,11 @@ export function workerEvent(input: {
   ].join("\n");
 }
 
+/** The worker report's line when the worker left its worktree on another branch (verbs.followMovedBranch):
+ *  the card and later sends follow the new branch, so the orchestrator must use its name. */
+export const branchMovedLine = (repo: string, from: string, to: string): string =>
+  `Branch changed: the worktree is now on ${to}, not ${from}. Orca tracks ${repo}/${to} as this workstream, with the same worktree and session. Use --branch ${to} for the next send.`;
+
 // ---- merge queue (server/mergeQueue.ts): merge-when-green, decided here ----
 
 /** A repo's merge policy (`mergePolicy` in its config). Absent = nothing is merged on its own. */

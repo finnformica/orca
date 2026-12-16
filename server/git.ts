@@ -268,8 +268,27 @@ const commitExists = (cwd: string, ref: string) =>
  *  commit, so a plain `merge-base --is-ancestor` on it errors on the unknown object instead of
  *  answering "no" — fetch `branch` once and retry before giving up. Best-effort: a failed fetch
  *  (offline, local-only repo) just leaves the check unconfirmed. */
-/** The commit the worktree's HEAD points at. */
-export const headSha = (worktreePath: string): Promise<string> => git(worktreePath, "rev-parse", "HEAD").then((s) => s.trim());
+/** The commit the worktree's HEAD (or `ref`) points at. */
+export const headSha = (worktreePath: string, ref = "HEAD"): Promise<string> => git(worktreePath, "rev-parse", ref).then((s) => s.trim());
+
+/** The branch checked out in the worktree, or undefined on a detached HEAD. A worker may leave its
+ *  worktree on a branch other than the workstream's (2026-12-16: a follow-up fix on a new branch). */
+export const currentBranch = (worktreePath: string): Promise<string | undefined> =>
+  git(worktreePath, "symbolic-ref", "--quiet", "--short", "HEAD").then((s) => s.trim() || undefined, () => undefined);
+
+/** The commits a PR from `ref` into `base` carries, oldest first: not in `base` by id or by patch id
+ *  (`git cherry`: a squash of one commit), no merge commits (a merge of the base in is no work), and
+ *  none at or under `since` (the head of the branch's last merged PR, when this clone has it). */
+export async function newCommits(cwd: string, base: string, ref: string, since?: string): Promise<Commit[]> {
+  const fresh = new Set((await git(cwd, "cherry", base, ref)).split("\n").filter((l) => l.startsWith("+ ")).map((l) => l.slice(2).trim()));
+  const not = [base];
+  if (since && await commitExists(cwd, since)) not.push(since);
+  const log = await git(cwd, "log", "--reverse", "--no-merges", "--format=%H%x00%s", ref, "--not", ...not);
+  return log.split("\n").filter(Boolean).map((line) => {
+    const [hash = "", subject = ""] = line.split("\0");
+    return { hash, subject };
+  }).filter((c) => fresh.has(c.hash));
+}
 
 export async function isAncestor(repoPath: string, maybeAncestor: string, head: string, branch: string): Promise<boolean> {
   const check = () => git(repoPath, "merge-base", "--is-ancestor", maybeAncestor, head).then(() => true, () => false);
