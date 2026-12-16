@@ -230,7 +230,56 @@ test("M5: auto-PR opens a finished worker's branch as a ready PR, titled from th
   await rm(remote, { recursive: true, force: true });
 });
 
-test("M5b: auto-PR opens from the branch the worker left checked out, never from a merged branch or one with nothing new", async () => {
+test("M5b: auto-PR applies the repo's default labels, and a failed label never blocks the PR", async () => {
+  const remote = join(await mkdtemp(join(tmpdir(), "orca-origin-")), "origin.git");
+  await run(["git", "clone", "-q", "--bare", repoPath, remote]);
+  await run(["git", "-C", repoPath, "remote", "add", "origin", remote]);
+  await run(["git", "-C", repoPath, "fetch", "origin"]);
+  const commit = async (branch: string, file: string) => {
+    const wt = join(repoPath, ".wt", branch);
+    await run(["git", "-C", repoPath, "worktree", "add", "-b", branch, wt]);
+    await writeFile(join(wt, file), "export {};\n");
+    await run(["git", "-C", wt, "add", "."]);
+    await run(["git", "-C", wt, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", `Add ${file}`]);
+    return wt;
+  };
+  const labelsOn = async (pr: number) => (await ghArgs()).split("\n")
+    .filter((l) => l.startsWith(`POST /repos/acme/app/issues/${pr}/labels `))
+    .flatMap((l) => (JSON.parse(l.slice(`POST /repos/acme/app/issues/${pr}/labels `.length)) as { labels: string[] }).labels);
+
+  // `prLabels` with `default: true` adds exactly that label; one with no `default` is left alone.
+  const r1 = { ...repo({ autoPr: true }), prLabels: [{ name: "preview", default: true }, { name: "needs-review" }] };
+  const wt1 = await commit("feat-a", "a.ts");
+  await db.patchEnrichment("r", "feat-a", { title: "A" });
+  process.env.ORCA_PR_NUMBER = "201";
+  expect((await verbs.openWorkerPr(r1, "feat-a", wt1, { response: "done" }))?.number).toBe(201);
+  expect(await labelsOn(201)).toEqual(["preview"]);
+
+  // No `prLabels` and no `previewLabel`: no label call at all.
+  const r2 = repo({ autoPr: true });
+  const wt2 = await commit("feat-b", "b.ts");
+  await db.patchEnrichment("r", "feat-b", { title: "B" });
+  process.env.ORCA_PR_NUMBER = "202";
+  expect((await verbs.openWorkerPr(r2, "feat-b", wt2, { response: "done" }))?.number).toBe(202);
+  expect(await labelsOn(202)).toEqual([]);
+
+  // A label call that fails is warned about, never thrown — the PR is still returned.
+  const r3 = { ...repo({ autoPr: true }), prLabels: [{ name: "preview", default: true }] };
+  const wt3 = await commit("feat-c", "c.ts");
+  await db.patchEnrichment("r", "feat-c", { title: "C" });
+  process.env.ORCA_PR_NUMBER = "203";
+  process.env.ORCA_GH_LABEL_FAIL = "1";
+  try {
+    expect((await verbs.openWorkerPr(r3, "feat-c", wt3, { response: "done" }))?.number).toBe(203);
+  } finally {
+    delete process.env.ORCA_GH_LABEL_FAIL;
+  }
+
+  delete process.env.ORCA_PR_NUMBER;
+  await rm(remote, { recursive: true, force: true });
+});
+
+test("M5c: auto-PR opens from the branch the worker left checked out, never from a merged branch or one with nothing new", async () => {
   // factory-controlled-test 2026-12-16: PR #1637 (orca/mapping-change-prompt-f0363e) merged, the worker
   // put its follow-up on a NEW branch from origin/main and pushed only that, and Orca opened #1646 and
   // #1648 from the old branch, which held only the merged commits.
@@ -238,7 +287,8 @@ test("M5b: auto-PR opens from the branch the worker left checked out, never from
   await run(["git", "clone", "-q", "--bare", repoPath, remote]);
   await run(["git", "-C", repoPath, "remote", "add", "origin", remote]);
   await run(["git", "-C", repoPath, "fetch", "-q", "origin"]);
-  const r = repo({ autoPr: true });
+  // With a default label (#561): the PR from the new branch gets it too.
+  const r = { ...repo({ autoPr: true }), prLabels: [{ name: "preview", default: true }, { name: "needs-review" }] };
   const wt = join(r.worktreeRoot, "feat");
   await run(["git", "-C", repoPath, "worktree", "add", "-b", "feat", wt]);
   const grant = { level: "work", repos: ["r"] };
@@ -274,6 +324,9 @@ test("M5b: auto-PR opens from the branch the worker left checked out, never from
   expect(create).toMatchObject({ base: "main", head: "fix", title: "Accept the mapping picker" });
   expect(create.body).toContain("## Commits\n- Accept the mapping picker\n");
   expect(create.body).not.toContain("Add the cache");
+  const labels = (await ghArgs()).split("\n").filter((l) => l.startsWith("POST /repos/acme/app/issues/123/labels "))
+    .flatMap((l) => (JSON.parse(l.slice("POST /repos/acme/app/issues/123/labels ".length)) as { labels: string[] }).labels);
+  expect(labels).toEqual(["preview"]);
   expect(await run(["git", "-C", remote, "branch", "--list", "fix"])).toContain("fix"); // pushed, so GitHub has a head
 
   // The card and later sends follow the new branch: same worktree, session, model and grant.
