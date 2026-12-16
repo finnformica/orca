@@ -168,6 +168,30 @@ ${OK}`);
   await rm(origin, { recursive: true, force: true });
 });
 
+test("O1c: a worker that moves its worktree to a new branch gets its PR from that branch, and the card and report follow it", async () => {
+  const auto = (): OrcaConfig => ({ ...cfg(), repos: [{ ...cfg().repos[0]!, mergePolicy: { autoPr: true } }] });
+  agent.onRunFinished((run) => orchestrator.onRunFinished(auto(), run));
+  const origin = await makeScratchRepo();
+  await run(["git", "-C", repo, "remote", "add", "origin", origin]);
+  await run(["git", "-C", repo, "fetch", "-q", "origin"]);
+  // The worker puts its fix on a new branch, as a brief to "branch from origin/main" makes it do.
+  await fakeClaude(`case "$PWD" in */orchestrator) ;; *) git checkout -qb picker-fix && echo x > picker.ts && git add picker.ts && git -c user.email=t@t -c user.name=t commit -qm "Fix the picker" ;; esac
+${OK}`);
+  await orchestrator.tool(auto(), "spawn", brief);
+  const branch = Object.keys(await db.enrichment("r")).find((b) => b !== "picker-fix")!;
+  const [wake] = await settled(orchTurns, 1);
+  expect(wake!.instruction).toStartWith(`${WORKER_EVENT_MARKER} r/${branch} "Add cache" — done`);
+  expect(wake!.instruction).toContain(`Branch changed: the worktree is now on picker-fix, not ${branch}. Orca tracks r/picker-fix as this workstream`);
+  expect(wake!.instruction).toContain("Orca opened PR #123 from picker-fix: https://github.com/acme/app/pull/123");
+  expect(isWorkerProblem(wake!.instruction ?? "")).toBe(false); // the extra lines keep a clean finish clean
+  // The new branch went to origin; the old one did not.
+  expect(await run(["git", "-C", origin, "branch", "--list", "picker-fix"])).toContain("picker-fix");
+  expect(await run(["git", "-C", origin, "branch", "--list", branch])).toBe("");
+  // The card follows: the new branch is orchestrated and names where it came from.
+  expect((await db.enrichment("r"))["picker-fix"]).toMatchObject({ orchestrated: true, movedFromBranch: branch });
+  await rm(origin, { recursive: true, force: true });
+});
+
 test("O11: send --model moves a workstream to another model for this and later messages", async () => {
   await orchestrator.tool(cfg(), "spawn", { ...brief, model: "claude-haiku-4-5-20251001" });
   const branch = Object.keys(await db.enrichment("r"))[0]!;

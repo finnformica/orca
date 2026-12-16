@@ -56,7 +56,7 @@ import * as policy from "./integrations/policy";
 import { featuresOf, runLimits, runsHere, type OrcaConfig, type RepoConfig } from "./config";
 import {
   MODEL_LADDER, NO_REPLY_PLACEHOLDER, ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, boardText, briefProblems, continuation, isUserMessage, isWorkerProblem, wakeFromUser, onlyCleanReports,
-  checkLine, handoffRef, joinMessages, ladderStep, mergedPrIsHistory, nextFailStreak, orchStatusText, orchStatusUpdate, verifiedMark, verifiedState, orchestratorPrompt, sessionHint, sweepText, textOrPlaceholder, turnSource, wakeExitReason, wakeProgress, wakeStoppedLine, withAttachments, workerBrief, workerEvent, titleFromPrompt,
+  checkLine, handoffRef, joinMessages, ladderStep, mergedPrIsHistory, nextFailStreak, orchStatusText, orchStatusUpdate, verifiedMark, verifiedState, orchestratorPrompt, sessionHint, sweepText, textOrPlaceholder, turnSource, wakeExitReason, wakeProgress, wakeStoppedLine, withAttachments, workerBrief, workerEvent, branchMovedLine, titleFromPrompt,
   hiddenNote, machineText, originQuote, parseHideFor, turnOrigin, type BoardRow, type FailStreak, type MachineReport, type OrchStatus, type VerifiedMark, type WakeExit,
 } from "../web/src/workstream";
 import { activityLines, type AgentTurn, type TurnOrigin } from "../shared/agent";
@@ -390,13 +390,17 @@ export async function onRunFinished(cfg: OrcaConfig, run: agent.RunFinished): Pr
   if (run.continued) return; // a queued follow-up (an autofix) took over — not idle yet
   // An errand (shared/errands.ts) has no branch to push and no PR to open: it reports, nothing more.
   const errand = repo === ERRAND_REPO;
+  // The worker left its worktree on another branch: the card and later sends follow it, the report says so.
+  const repoCfg = cfg.repos.find((r) => r.name === repo);
+  const moved = errand || !repoCfg ? undefined
+    : await verbs.followMovedBranch(repoCfg, branch, run.key).catch((err) => { console.warn(`orca: ${repo}/${branch} branch change not followed: ${(err as Error).message}`); return undefined; });
   const opened = errand ? undefined : await autoPr(cfg, repo, branch, run);
   // After autoPr, which pushes: what is still only on this disk (a push that died with the run).
   const unpushed = errand ? undefined : await git.unpushedHere(run.cwd);
   const text = workerEvent({
     repo, branch, title: e.title as string | undefined, runId: run.runId, status: run.status,
     outcome: run.structured, response: run.result, check: run.check, denied: run.meta?.permissionDenials, unpushed, stop: run.exit.stop,
-  }) + (opened ? `\n${opened}` : "") + (step ? `\n${step}` : "");
+  }) + (moved ? `\n${branchMovedLine(repo, branch, moved)}` : "") + (opened ? `\n${opened}` : "") + (step ? `\n${step}` : "");
   if (run.ciPending) return text; // held for GitHub CI's verdict (ciGate.begin)
   await report(cfg, text, run.key);
 }
@@ -445,7 +449,7 @@ async function autoPr(cfg: OrcaConfig, repoName: string, branch: string, run: ag
     void mergeQueue.tick(cfg).catch(() => {}); // a branch already marked merge-when-green is picked up now
     // So a task linked to this workstream shows the PR even once the workstream later archives.
     await tasks.linkPrToTasks(repoName, branch, pr.number, "orca:autopr").catch(db.logUnlessDown("orca: task PR link failed"));
-    return `Orca opened PR #${pr.number}: ${pr.url}`;
+    return `Orca opened PR #${pr.number}${pr.head !== branch ? ` from ${pr.head}` : ""}: ${pr.url}`;
   } catch (e) {
     return `Orca could not open its PR: ${e instanceof Error ? e.message : String(e)}`;
   }
