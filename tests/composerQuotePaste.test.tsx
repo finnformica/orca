@@ -45,6 +45,26 @@ describe("quotePaste", () => {
   test("an earlier line's '> ' does not count — only the caret's own line matters", () => {
     expect(quotePaste("> quoted\nplain", 14, "Hello\nWorld")).toBeNull();
   });
+
+  test("a trailing blank line is dropped", () => {
+    expect(quotePaste("> ", 2, "a\nb\n")).toBe("a\n> b");
+  });
+
+  test("two trailing blank lines are both dropped", () => {
+    expect(quotePaste("> ", 2, "a\nb\n\n")).toBe("a\n> b");
+  });
+
+  test("a trailing whitespace-only line is dropped", () => {
+    expect(quotePaste("> ", 2, "a\nb\n   ")).toBe("a\n> b");
+  });
+
+  test("an interior blank line stays, even with a blank tail too", () => {
+    expect(quotePaste("> ", 2, "a\n\nb\n\n")).toBe("a\n>\n> b");
+  });
+
+  test("no trailing blank line leaves the paste untouched", () => {
+    expect(quotePaste("> ", 2, "a\nb")).toBe("a\n> b");
+  });
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
