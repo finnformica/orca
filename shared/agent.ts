@@ -1,4 +1,5 @@
 import { SNIPPETS, WRITING_STYLE } from "./writingStyle";
+import { DECISION_FORM } from "./taskDecisions";
 
 export const AGENT_PROVIDERS = ["claude", "codex", "cursor"] as const;
 export type AgentProvider = typeof AGENT_PROVIDERS[number];
@@ -342,6 +343,9 @@ export const OUTCOME_CONTRACT = [
   "- List each command or check that you ran, and its result.",
   "## Decisions",
   "- List each important decision or tradeoff, and the reason for it.",
+  `- Write a choice that the task's words left open as one line in this form: ${DECISION_FORM}`,
+  "- Use that form only for a choice that the user can make differently and that changes the result. Do not stop to ask: choose, and continue.",
+  "- \"Under: 2/1\" means: made because of option 1 of decision line 2. \"Under: d12/1\" names a stored decision.",
   "## Remaining",
   "- List each item that is not complete, is blocked or needs attention. Write “None” when the work is complete.",
   "## Commits",

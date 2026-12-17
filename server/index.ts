@@ -47,6 +47,7 @@ import { AGENT_VERBS, agentOfBranch, cleanReportsTo, defaultAgentName } from "..
 import * as scheduledWake from "./scheduledWake";
 import { handleMemory } from "./memoryRoutes";
 import { handleTasks } from "./taskRoutes";
+import * as decisions from "./decisions";
 import * as tasks from "./tasks";
 import * as primary from "./primary";
 import { scrubbedEnv } from "./env";
@@ -242,6 +243,8 @@ cgroup.onUserManagerDown((down, run) => {
 
 agent.onRunFinished(async (run) => {
   if (!primary.held()) return; // a secondary reports nothing — the primary's hooks are the one voice
+  // The run's `## Decisions` lines in the fixed form go on its tasks' decision trees (POC).
+  void decisions.recordFromRun(run);
   await notify.onRunFinished(run);
   const cfg = await loadConfig();
   let held: string | undefined;
