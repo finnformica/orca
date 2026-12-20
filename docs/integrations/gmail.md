@@ -182,12 +182,11 @@ ORCA_GOOGLE_OAUTH_REDIRECT_ORIGIN=https://orca.example.com
 - Leave `ORCA_GOOGLE_OAUTH_REDIRECT_ORIGIN` empty to use the page's own https origin.
 - An old `googleOAuth` in the app config is ignored. Orca writes one log line that names these variables.
 
-To publish the app, Google needs a public redirect domain. Use the public page in `site/` (see
-`site/README.md`). Its Worker sends the callback on to your Orca server with the same query.
+To publish the app, Google needs a public redirect domain. The public page is served from
+`finnformica/utilities` apps/orca, which sends the callback on to your Orca server with the same query.
 
-1. Deploy `site/` on your own domain. Set the Worker variable `ORCA_ORIGIN` to your Orca server's origin.
-2. Set `ORCA_GOOGLE_OAUTH_REDIRECT_ORIGIN` to the public origin, for example `https://orca.example.com`.
-3. Add `https://orca.example.com/api/integrations/oauth/google/callback` to the client's redirect URIs.
+1. Set `ORCA_GOOGLE_OAUTH_REDIRECT_ORIGIN` to the public origin, for example `https://orca.example.com`.
+2. Add `https://orca.example.com/api/integrations/oauth/google/callback` to the client's redirect URIs.
 
 Orca sends the public redirect URI to Google at sign-in and at the token exchange. The state check on
 your Orca server does not change.
