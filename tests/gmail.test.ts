@@ -30,7 +30,6 @@ import * as orchestrator from "../server/orchestrator";
 import { grantRefusal, integrationAccessRefusal } from "../shared/integrations";
 import { connectOriginProblem } from "../shared/integrationSettings";
 import { native } from "./happydom";
-import worker from "../site/src/worker";
 import { freshSchema, type TestDb } from "./pg";
 
 const dom = { fetch: globalThis.fetch, Response: globalThis.Response };
@@ -614,8 +613,8 @@ describe("against a fake Google", () => {
     expect(await gmailTool({ _: ["search", "anything"], account: "Studio" } as never)).toContain("Gmail account Studio (ana-studio.test)");
   });
 
-  test("a public redirectOrigin (site/'s bounce): Google gets the public URI at consent and token exchange; the bounced callback passes the state check", async () => {
-    // The OAuth app's redirect domain is public (site/ on Cloudflare); the box is on the tailnet only.
+  test("a public redirectOrigin: Google gets the public URI at consent and token exchange; the forwarded callback passes the state check", async () => {
+    // The OAuth app's redirect domain is public (finnformica/utilities apps/orca); the box is on the tailnet only.
     const PUBLIC = "https://orca.example.com";
     const BOX = "https://box.example.ts.net";
     process.env.ORCA_GOOGLE_API_BASE = g.base;
@@ -628,12 +627,9 @@ describe("against a fake Google", () => {
     expect(redirectUri).toBe(`${PUBLIC}${CALLBACK_PATH}`);
     expect(new URL(url).searchParams.get("redirect_uri")).toBe(`${PUBLIC}${CALLBACK_PATH}`);
 
-    // Google sends the browser to the public callback; the Worker bounces it to the box, query kept.
+    // Google sends the browser to the public callback; the public page forwards it to the box, query kept.
     const back = g.consent(url);
-    const bounce = await worker.fetch(new Request(`${PUBLIC}${CALLBACK_PATH}?${back}`), { ORCA_ORIGIN: BOX });
-    expect(bounce.status).toBe(302);
-    const arrived = new URL(bounce.headers.get("location")!);
-    expect(arrived.origin + arrived.pathname).toBe(`${BOX}${CALLBACK_PATH}`);
+    const arrived = new URL(`${BOX}${CALLBACK_PATH}?${back}`);
 
     // The box's callback: the state check passes, and the token exchange names the public URI.
     const r = await oauth.finish(arrived.searchParams);
