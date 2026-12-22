@@ -29,7 +29,7 @@ import { agentSide, sideLabel } from "../../../shared/rooms";
 import { AGENTS_REPO } from "../../../shared/integrations";
 import {
   EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prStateLabel,
-  readableLines, structureMarkdown, taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery,
+  readableLines, structureMarkdown, taskClosePlan, taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery,
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
@@ -169,7 +169,7 @@ function TaskRow({ t }: { t: TaskView }) {
     return row ? [row] : [];
   });
   // The quick actions of the task's workstreams and PRs (TaskActions.tsx): the ⋯, a right-click, or a long-press on touch.
-  const menu = useTaskMenu(taskActionTargets(t, rows).length > 0);
+  const menu = useTaskMenu(taskActionTargets(t, rows).length > 0 || taskClosePlan(t).canClose);
   // The PR quick actions, then the ⋯: on the PR line, else beside the status.
   const actions = (
     <span className="ml-auto flex shrink-0 items-center gap-0.5" data-slot="task-row-actions">

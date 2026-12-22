@@ -228,6 +228,8 @@ export const api = {
   createTask: (body: { title: string; text?: string; kind?: TaskKind; repo?: string }): Promise<{ task: TaskView }> => post("/api/tasks", body),
   updateTask: (id: number, body: { status?: "pending" | "in_progress" | "done"; note?: string; report?: string; noPr?: boolean; title?: string; text?: string; kind?: TaskKind; repo?: string | null }): Promise<{ task: TaskView }> =>
     post(`/api/tasks/${id}`, body),
+  /** Close a task: its open PRs on GitHub, its open worker cards, then the task (server/taskClose.ts). */
+  closeTask: (id: number): Promise<{ task: TaskView; closedPrs: string[]; warnings: string[] }> => post(`/api/tasks/${id}/close`, {}),
   linkTask: (id: number, body: { agents?: string[]; prs?: string[]; remove?: boolean }): Promise<{ task: TaskView }> => post(`/api/tasks/${id}/link`, body),
   handoffs: (): Promise<{ self: string; packs: PackView[] }> => get("/api/handoffs").then(res),
   /** One pack; null once it is deleted (404). */

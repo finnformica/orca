@@ -6,12 +6,18 @@
 // row, a long-press on a task row (touch), and the ⋯ button on a task row and the task page's header.
 // A PR row on the task's page has its own ⋯ (`PrActions`): the same items for that PR's workstream,
 // plus Orca's merge queue (Merge when green / Cancel merge when green) and Unlink from task.
+// The task's own item is last: Close task, behind a confirm that names each open PR Orca closes.
 import { createPortal } from "react-dom";
 import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
-import { ArrowLeft, ChevronRight, ExternalLink, GitPullRequest, Link, ListX, MoreVertical, Timer, TimerOff } from "lucide-react";
+import { ArrowLeft, ChevronRight, CircleX, ExternalLink, GitPullRequest, Link, ListX, MoreVertical, Timer, TimerOff } from "lucide-react";
 import { disableAutoMerge, mergeWhenGreen, useWorkstreams, type Row } from "../store";
 import { prMarkdownLink } from "../workstream";
 import { taskActionTargets, type TaskActionTarget } from "@/lib/taskActions";
+import { taskClosePlan } from "@/lib/taskView";
+import { queryClient } from "@/lib/queryClient";
+import { notifyLocal } from "@/lib/notificationStore";
+import { api } from "../api";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { copyText } from "@/lib/dialogs";
 import { useNarrow } from "@/lib/viewport";
 import { Button } from "@/components/ui/button";
@@ -76,7 +82,58 @@ export function useTaskMenu(enabled = true) {
  *  target it draws nothing. */
 export function TaskActions({ t, at, onClose, button = false }: { t: TaskView; at?: MenuPoint | null; onClose?: () => void; button?: boolean }) {
   const rows = useWorkstreams();
-  return <ActionsMenu title={t.title} backLabel={`All of t${t.id}`} targets={taskActionTargets(t, rows)} at={at} onClose={onClose} button={button} label="Task actions" />;
+  const [closing, setClosing] = useState(false);
+  const targets = taskActionTargets(t, rows);
+  const footer = taskClosePlan(t).canClose
+    ? <>{targets.length > 0 && <ActionSep />}<ActionItem icon={CircleX} destructive onSelect={() => setClosing(true)}>Close task</ActionItem></>
+    : undefined;
+  return (
+    <>
+      <ActionsMenu title={t.title} backLabel={`All of t${t.id}`} targets={targets} at={at} onClose={onClose} button={button} label="Task actions" footer={footer} />
+      {closing && <CloseTaskDialog t={t} onClose={() => setClosing(false)} />}
+    </>
+  );
+}
+
+/** The confirm of Close task: it names each open PR Orca closes on GitHub and the cards it archives. */
+function CloseTaskDialog({ t, onClose }: { t: TaskView; onClose: () => void }) {
+  const plan = taskClosePlan(t);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const close = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api.closeTask(t.id);
+      queryClient.setQueryData(["task", t.id], r.task);
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      if (r.warnings.length) notifyLocal({ kind: "action_failed", repo: "", title: "Tasks · Close task", label: "Close task", body: r.warnings.join("\n"), copy: r.warnings.join("\n") });
+      onClose();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+      {/* Clicks in the dialog's portal bubble through React to the task row: they stop here. */}
+      <DialogContent data-slot="task-close-dialog" onClick={(e) => e.stopPropagation()}>
+        <DialogHeader>
+          <DialogTitle>Close t{t.id}?</DialogTitle>
+          <DialogDescription>The task shows “{plan.after}”.</DialogDescription>
+        </DialogHeader>
+        <ul className="list-disc space-y-1 pl-5 text-[13px]" data-slot="task-close-plan">
+          {plan.prs.map((p) => <li key={`${p.repo}#${p.number}`} data-slot="task-close-pr">Orca closes PR <span className="font-medium">{p.repo}#{p.number}</span>{p.title ? ` “${p.title}”` : ""} on GitHub, with a comment.</li>)}
+          {plan.cards.length > 0 && <li>Orca archives {plan.cards.length === 1 ? "1 agent card" : `${plan.cards.length} agent cards`}: their agents stop and their worktrees go.</li>}
+          {plan.prs.length === 0 && plan.cards.length === 0 && <li>No PR or agent card changes.</li>}
+        </ul>
+        {error && <p className="text-destructive text-[13px]" data-slot="task-close-error">{error}</p>}
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" data-slot="task-close-confirm" disabled={busy} onClick={() => void close()}>
+            {plan.prs.length ? `Close task and ${plan.prs.length === 1 ? "PR" : `${plan.prs.length} PRs`}` : "Close task"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /** The ⋯ of one PR row on a task's page: its workstream's items (the Agents row's menu) when the
@@ -108,9 +165,11 @@ function PrExtras({ row, runner, onUnlink }: { row?: Row; runner?: ActionRunner;
 
 /** One ⋯ menu over targets: one target fills it, several are one submenu each (a phone: pick one,
  *  then its items). `extra` puts items above the first target's (its runner when it has a row). */
-function ActionsMenu({ title, backLabel, targets, at, onClose, button = false, label, slot = "task-actions-trigger", extra }: {
+function ActionsMenu({ title, backLabel, targets, at, onClose, button = false, label, slot = "task-actions-trigger", extra, footer }: {
   title: string; backLabel?: string; targets: TaskActionTarget<Row>[]; at?: MenuPoint | null; onClose?: () => void; button?: boolean; label: string; slot?: string;
   extra?: (runner?: ActionRunner) => ReactNode;
+  /** Items below every target's (the task's Close task), shown with no target too. */
+  footer?: ReactNode;
 }) {
   const narrow = useNarrow();
   const { forRow } = useActionRunner();
@@ -118,18 +177,21 @@ function ActionsMenu({ title, backLabel, targets, at, onClose, button = false, l
   const [dialog, setDialog] = useState<{ kind: "rename" | "hide" | null; row: Row } | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
-  if (targets.length === 0) return null;
+  if (targets.length === 0 && !footer) return null;
 
-  const first = targets[0]!;
-  const lead = extra?.("row" in first ? forRow(first.row) : undefined);
+  const first = targets[0];
+  const lead = first && extra?.("row" in first ? forRow(first.row) : undefined);
   const itemsFor = (target: TaskActionTarget<Row>) => "row" in target
     ? <WorkstreamMenuItems row={target.row} runner={forRow(target.row)}
         onRename={() => setDialog({ kind: "rename", row: target.row })} onHideUntil={() => setDialog({ kind: "hide", row: target.row })} />
     : <PrItems p={target.pr} />;
   // Desktop: one submenu per target when there are several.
-  const items = targets.length === 1
-    ? <>{lead}{itemsFor(first)}</>
-    : targets.map((target) => <ActionSub key={target.key} label={target.label}>{itemsFor(target)}</ActionSub>);
+  const items = <>
+    {first && targets.length === 1
+      ? <>{lead}{itemsFor(first)}</>
+      : targets.map((target) => <ActionSub key={target.key} label={target.label}>{itemsFor(target)}</ActionSub>)}
+    {footer}
+  </>;
   // A phone: a list of targets first, then the picked one's items (nested groups read badly there).
   const pick = picked ? targets.find((x) => x.key === picked) : targets.length === 1 ? first : undefined;
   const sheetItems = pick
@@ -137,10 +199,14 @@ function ActionsMenu({ title, backLabel, targets, at, onClose, button = false, l
         {targets.length > 1 && <ActionItem icon={ArrowLeft} onSelect={(e) => { e.preventDefault(); setPicked(null); }}>{backLabel ?? "Back"}</ActionItem>}
         {targets.length === 1 && lead}
         {itemsFor(pick)}
+        {targets.length === 1 && footer}
       </>
-    : targets.map((target) => (
-        <ActionItem key={target.key} icon={"row" in target ? ChevronRight : GitPullRequest} onSelect={(e) => { e.preventDefault(); setPicked(target.key); }}>{target.label}</ActionItem>
-      ));
+    : <>
+        {targets.map((target) => (
+          <ActionItem key={target.key} icon={"row" in target ? ChevronRight : GitPullRequest} onSelect={(e) => { e.preventDefault(); setPicked(target.key); }}>{target.label}</ActionItem>
+        ))}
+        {footer}
+      </>;
   const sheetShown = sheetOpen || (narrow && Boolean(at));
   const closeSheet = () => { setSheetOpen(false); setPicked(null); onClose?.(); };
   const sheetTitle = pick && targets.length > 1 ? pick.label : title;
