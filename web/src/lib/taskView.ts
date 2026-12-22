@@ -353,3 +353,17 @@ export function readableLines(md: string, n: number): string[] {
 /** The detail page of a task. */
 export const taskPath = (id: number): string => `/tasks/${id}`;
 export { taskRef };
+
+/** What Close does to a task (the confirm dialog, server/taskClose.ts): `canClose` when it is not
+ *  closed or done yet; the open PRs Orca closes on GitHub; the worker cards it archives; the shown
+ *  state after (done when a PR merged or a report delivers). */
+export function taskClosePlan(t: Pick<TaskView, "closed" | "shown" | "prs" | "agents" | "report">): {
+  canClose: boolean; prs: TaskPrLink[]; cards: TaskAgentLink[]; after: TaskShownState;
+} {
+  return {
+    canClose: !t.closed && t.shown !== "done",
+    prs: t.prs.filter((p) => p.state?.toUpperCase() === "OPEN"),
+    cards: t.agents.filter((a) => !a.archived && a.repo !== AGENTS_REPO && a.repo !== ERRAND_REPO),
+    after: t.prs.some((p) => p.state?.toUpperCase() === "MERGED") || t.report?.trim() ? "done" : "closed without delivery",
+  };
+}

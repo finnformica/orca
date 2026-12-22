@@ -17,6 +17,7 @@ import * as git from "./git";
 import * as notify from "./notify";
 import * as primary from "./primary";
 import * as tasks from "./tasks";
+import * as taskClose from "./taskClose";
 import { GitHubRateLimitError } from "./github";
 import { loadConfig, type OrcaConfig, type RepoConfig } from "./config";
 import { mergedNotification } from "../shared/notifications";
@@ -206,7 +207,8 @@ async function runSync(repo: RepoConfig, opts: { done?: boolean; gates?: number[
     if (!before.has(r.number)) await tasks.linkPrToTasks(repo.name, r.branch, r.number, "orca:pr-sync", now).catch(db.logUnlessDown("orca: task PR link failed"));
     for (const ev of prEvents(before.get(r.number), r, now)) {
       events.push({ number: r.number, event: ev });
-      if (ev === "merged") await notify.emit(mergedNotification(repo.name, { number: r.number, branch: r.branch, title: titleOf(r), by: "github" })).catch(db.logUnlessDown("orca: merged notification failed"));
+      if (ev === "closed") await taskClose.closeTasksForPr(await loadConfig(), repo.name, r).catch(db.logUnlessDown("orca: task close for a closed PR failed"));
+      else if (ev === "merged") await notify.emit(mergedNotification(repo.name, { number: r.number, branch: r.branch, title: titleOf(r), by: "github" })).catch(db.logUnlessDown("orca: merged notification failed"));
       else await notify.prs(repo.name, [{ ...summaryOf(r, now), title: titleOf(r) }]).catch(db.logUnlessDown("orca: PR notification failed"));
     }
   }

@@ -2,7 +2,7 @@
 // each workstream and PR of the task. The target rule is pure (web/src/lib/taskActions.ts) and checked
 // first; then the Tasks page runs against the fake api in a real DOM: a right-click on a task row opens
 // the SAME items as the Agents row's menu, Copy ▸ PR link and Slack ▸ Send message call the card's own
-// store actions, several targets are one submenu each, a row with no target keeps the browser's menu,
+// store actions, several targets are one submenu each, a row with no target has only Close task,
 // a long-press on touch opens the menu (a scroll does not), and the task page's header has a ⋯ button.
 import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
@@ -108,7 +108,7 @@ describe("a task's quick actions", () => {
     const menu = ctxMenu()!;
     expect(menu).not.toBeNull();
     // The same items, in the same order, as the Agents row's ⋯ for this PR (agentsList.test.tsx).
-    expect(items(menu)).toEqual(["Open", "Copy", "PR", "Slack", "Mark verified", "Rename…", "Hide", "Archive", "Close PR"]);
+    expect(items(menu)).toEqual(["Open", "Copy", "PR", "Slack", "Mark verified", "Rename…", "Hide", "Archive", "Close PR", "Close task"]);
     await pick("Copy");
     await pick("PR link");
     expect(copied).toEqual(["https://x/8"]);
@@ -120,17 +120,19 @@ describe("a task's quick actions", () => {
     expect(apiFake.slackSends[0]!.text).toContain("#8 feat");
   });
 
-  test("several targets are one submenu each; a row with no target keeps the browser's own menu", async () => {
+  test("several targets are one submenu each; a row with no target has Close task only", async () => {
     seed();
     await open("/");
     await waitFor(() => rowOf(2));
     await contextmenu(rowOf(2));
-    expect(items(ctxMenu()!)).toEqual(["#8 feat", "local-idle"]);
+    expect(items(ctxMenu()!)).toEqual(["#8 feat", "local-idle", "Close task"]);
     await pick("local-idle");
     expect(items(document.body)).toContain("Open");
     await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush(); });
+    // No target: the menu holds only Close task.
     const none = await contextmenu(rowOf(3));
-    expect(none.defaultPrevented).toBe(false);
+    expect(none.defaultPrevented).toBe(true);
+    expect(items(ctxMenu()!)).toEqual(["Close task"]);
   });
 
   test("a long-press on touch opens the menu and the click after it does not open the task; a scroll does not", async () => {
@@ -162,6 +164,25 @@ describe("a task's quick actions", () => {
     expect(trigger.closest('[data-slot="task-actions"]')).not.toBeNull();
     await pointer(trigger, "pointerdown", { button: 0, pointerType: "mouse" });
     const menu = await waitFor(() => document.body.querySelector<HTMLElement>('[data-slot="task-actions-dropdown"]'));
-    expect(items(menu)).toEqual(["Open", "Copy", "PR", "Slack", "Mark verified", "Rename…", "Hide", "Archive", "Close PR"]);
+    expect(items(menu)).toEqual(["Open", "Copy", "PR", "Slack", "Mark verified", "Rename…", "Hide", "Archive", "Close PR", "Close task"]);
+  });
+
+  test("Close task: the confirm names the open PR and the cards; Close calls the close route", async () => {
+    seed();
+    await open("/");
+    await waitFor(() => rowOf(1));
+    await contextmenu(rowOf(1));
+    await pick("Close task");
+    const dialog = await waitFor(() => document.body.querySelector<HTMLDialogElement>('[data-slot="task-close-dialog"][open]'));
+    expect([...dialog.querySelectorAll('[data-slot="task-close-pr"]')].map((li) => li.textContent)).toEqual(['Orca closes PR r#8 “feat” on GitHub, with a comment.']);
+    expect(dialog.textContent).toContain("Orca archives 1 agent card");
+    expect(dialog.textContent).toContain("The task shows “closed without delivery”.");
+    const confirm = dialog.querySelector<HTMLElement>('[data-slot="task-close-confirm"]')!;
+    expect(confirm.textContent).toBe("Close task and PR");
+    await act(async () => { confirm.click(); await flush(); await flush(); });
+    expect(apiFake.taskCalls.filter(([k]) => k === "close")).toEqual([["close", { id: 1 }]]);
+    await waitFor(() => !dialog.isConnected || !(dialog as HTMLDialogElement).open);
+    expect(location.pathname).toBe("/"); // a click in the dialog never opens the task under it
+    expect(apiFake.tasksData.find((t) => t.id === 1)!.shown).toBe("closed without delivery");
   });
 });

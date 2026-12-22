@@ -31,16 +31,18 @@ export function isStale(syncedAt: number, now: number, normalMs: number): boolea
 export type PrFacts = { number: number; state: string; ciStatus?: string; mergeable?: string; headSha?: string; mergedAt?: number };
 
 /** An event the sync job emits: the change between the row before and the row after a sync. */
-export type PrEvent = "merged" | "ci_failed" | "conflicts";
+export type PrEvent = "merged" | "closed" | "ci_failed" | "conflicts";
 
 /** How far back a merge seen for the first time is still news (a first sync lists a week). */
 export const MERGED_NEWS_MS = 24 * 60 * 60 * 1000;
 
 /** The events between `old` (undefined: first seen) and `next`. Pure. A red CI is news once per head
- *  commit; conflicts once until they clear; a merge once, and only when recent. */
+ *  commit; conflicts once until they clear; a merge once, and only when recent; a close without a
+ *  merge once, and only for a PR seen open before. */
 export function prEvents(old: PrFacts | undefined, next: PrFacts, now: number): PrEvent[] {
   const out: PrEvent[] = [];
   if (next.state === "MERGED" && old?.state !== "MERGED" && (old !== undefined || (next.mergedAt !== undefined && now - next.mergedAt <= MERGED_NEWS_MS))) out.push("merged");
+  if (next.state === "CLOSED" && old?.state === "OPEN") out.push("closed");
   if (next.state === "OPEN") {
     if (next.ciStatus === "failing" && (old?.ciStatus !== "failing" || old.headSha !== next.headSha || old.state !== "OPEN")) out.push("ci_failed");
     if (next.mergeable === "CONFLICTING" && (old?.mergeable !== "CONFLICTING" || old.state !== "OPEN")) out.push("conflicts");

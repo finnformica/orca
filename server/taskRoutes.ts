@@ -2,6 +2,8 @@
 // forwarded. A change here is the user's (`linked_by` = "user"); agents use `orca task`.
 import * as db from "./db";
 import * as tasks from "./tasks";
+import * as taskClose from "./taskClose";
+import { loadConfig } from "./config";
 import { parseTaskId, parseTaskKind, parseTaskStatus } from "../shared/tasks";
 import { AGENTS_REPO } from "../shared/integrations";
 
@@ -49,7 +51,7 @@ export async function handleTasks(req: Request, url: URL, body: Record<string, u
       });
       return json({ task: t });
     }
-    const m = p.match(/^\/api\/tasks\/([^/]+)(\/link|\/reports)?$/);
+    const m = p.match(/^\/api\/tasks\/([^/]+)(\/link|\/reports|\/close)?$/);
     const id = m ? parseTaskId(m[1]) : undefined;
     if (!m || id === undefined) return json({ error: "not found" }, 404);
     if (req.method === "GET" && !m[2]) {
@@ -72,6 +74,8 @@ export async function handleTasks(req: Request, url: URL, body: Record<string, u
     }
     if (m[2] === "/reports") return json({ error: "method not allowed" }, 405);
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+    // Close: the open PRs on GitHub, the open worker cards (as `orca archive`), then the task.
+    if (m[2] === "/close") return json(await taskClose.closeTask(await loadConfig(), id, { closePrs: true }));
     if (m[2]) {
       return json({ task: await tasks.link(id, { agents: list(body.agents), prs: list(body.prs), remove: body.remove === true, force: body.force === true, by: "user" }) });
     }
