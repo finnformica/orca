@@ -334,14 +334,22 @@ describe("the Tasks page", () => {
     expect(one("ci-chip", pr)!.dataset.status).toBe("failing");
     expect(one("pr-preview-inline", pr)!.getAttribute("href")).toBe("https://preview/8");
     expect(one("task-diff-stat", pr)!.textContent).toBe("+12−3");
-    // No report line under the title (Finn: useless); the worker's `orca status` line instead.
+    // No text line under the title (Finn): no report line, no `orca status` line.
     expect(one("report-line", first)).toBeUndefined();
-    expect(one("orch-status", first)!.textContent).toBe("Fix Safari · waiting on CI");
-    // The Agents row's quick actions for the PR (CI is red: Address PR, off while its agent runs) and the ⋯.
-    const actions = one("task-row-actions", first)!;
-    expect(actions.querySelector('[data-quick-action="addressPr"]')).not.toBeNull();
-    expect(one("task-actions-trigger", actions)).toBeDefined();
-    expect(one("task-row-actions", rows()[1]!)!.children).toHaveLength(0); // no PR, no agent: nothing to act on
+    expect(one("orch-status", first)).toBeUndefined();
+    expect(first.children).toHaveLength(2); // the title line and the PR line only
+    // The status stands alone on the title line. The Agents row's quick actions for the PR (CI is red:
+    // Address PR, off while its agent runs), then the ⋯, sit under it, at the right of the PR line.
+    const [titleLine, prLine] = [...first.children] as HTMLElement[];
+    expect(one("task-row-actions", titleLine!)).toBeUndefined();
+    const actions = one("task-row-actions", prLine!)!;
+    expect(prLine!.contains(one("task-prs", first)!)).toBe(true);
+    const quick = one("task-row-quick", actions)!;
+    expect(quick.querySelector('[data-quick-action="addressPr"]')).not.toBeNull();
+    expect(quick.compareDocumentPosition(one("task-actions-trigger", actions)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // No PR line: the ⋯ stays beside the status (no PR, no agent: nothing in it to act on).
+    expect(one("task-row-actions", rows()[1]!)!.children).toHaveLength(0);
+    expect(one("task-row-quick", rows()[1]!)).toBeUndefined();
     // A task with no worker keeps its shown state.
     expect(one("task-state", rows()[1]!)!.textContent).toBe("Pending");
     // Show done: the finished task joins, and the URL says so.
