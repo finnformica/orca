@@ -8,7 +8,7 @@
 // plus Orca's merge queue (Merge when green / Cancel merge when green) and Unlink from task.
 // The task's own item is last: Close task, behind a confirm that names each open PR Orca closes.
 import { createPortal } from "react-dom";
-import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, CircleX, ExternalLink, GitPullRequest, Link, ListX, MoreVertical, Timer, TimerOff } from "lucide-react";
 import { disableAutoMerge, mergeWhenGreen, useWorkstreams, type Row } from "../store";
 import { prMarkdownLink } from "../workstream";
@@ -17,7 +17,6 @@ import { taskClosePlan } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { notifyLocal } from "@/lib/notificationStore";
 import { api } from "../api";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { copyText } from "@/lib/dialogs";
 import { useNarrow } from "@/lib/viewport";
 import { Button } from "@/components/ui/button";
@@ -82,7 +81,8 @@ export function useTaskMenu(enabled = true) {
  *  target it draws nothing. */
 export function TaskActions({ t, at, onClose, button = false }: { t: TaskView; at?: MenuPoint | null; onClose?: () => void; button?: boolean }) {
   const rows = useWorkstreams();
-  const [closing, setClosing] = useState(false);
+  // The dialog mounts at the first Close, then stays mounted: dialog.close(), never an unmount.
+  const [closing, setClosing] = useState<boolean | null>(null);
   const targets = taskActionTargets(t, rows);
   const footer = taskClosePlan(t).canClose
     ? <>{targets.length > 0 && <ActionSep />}<ActionItem icon={CircleX} destructive onSelect={() => setClosing(true)}>Close task</ActionItem></>
@@ -90,16 +90,25 @@ export function TaskActions({ t, at, onClose, button = false }: { t: TaskView; a
   return (
     <>
       <ActionsMenu title={t.title} backLabel={`All of t${t.id}`} targets={targets} at={at} onClose={onClose} button={button} label="Task actions" footer={footer} />
-      {closing && <CloseTaskDialog t={t} onClose={() => setClosing(false)} />}
+      {closing !== null && <CloseTaskDialog t={t} open={closing} onClose={() => setClosing(false)} />}
     </>
   );
 }
 
-/** The confirm of Close task: it names each open PR Orca closes on GitHub and the cards it archives. */
-function CloseTaskDialog({ t, onClose }: { t: TaskView; onClose: () => void }) {
+/** The confirm of Close task: it names each open PR Orca closes on GitHub and the cards it archives.
+ *  A native <dialog>, like the other menu dialogs (RenameDialog): it stays mounted and opens with
+ *  showModal(). A Radix Dialog opened from a Radix menu item fights the menu's focus trap. */
+function CloseTaskDialog({ t, open, onClose }: { t: TaskView; open: boolean; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
   const plan = taskClosePlan(t);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open && !d.open) { setError(""); d.showModal(); }
+    else if (!open && d.open) d.close();
+  }, [open]);
   const close = async () => {
     setBusy(true);
     setError("");
@@ -112,27 +121,27 @@ function CloseTaskDialog({ t, onClose }: { t: TaskView; onClose: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      {/* Clicks in the dialog's portal bubble through React to the task row: they stop here. */}
-      <DialogContent data-slot="task-close-dialog" onClick={(e) => e.stopPropagation()}>
-        <DialogHeader>
-          <DialogTitle>Close t{t.id}?</DialogTitle>
-          <DialogDescription>The task shows “{plan.after}”.</DialogDescription>
-        </DialogHeader>
+    // Clicks and keys in the dialog stop here: the dialog sits inside the task row.
+    <dialog ref={ref} data-slot="task-close-dialog" onClose={onClose} onCancel={onClose} onKeyDown={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); if (e.target === ref.current && !busy) onClose(); }} // backdrop click → close
+      className="bg-card text-foreground m-auto w-[28rem] max-w-[90vw] cursor-default rounded-lg border p-0 shadow-modal backdrop:bg-black/50">
+      <div className="flex flex-col gap-3 p-4">
+        <div className="text-sm font-medium">Close t{t.id}?</div>
+        <p className="text-muted-foreground text-[13px]">The task shows “{plan.after}”.</p>
         <ul className="list-disc space-y-1 pl-5 text-[13px]" data-slot="task-close-plan">
           {plan.prs.map((p) => <li key={`${p.repo}#${p.number}`} data-slot="task-close-pr">Orca closes PR <span className="font-medium">{p.repo}#{p.number}</span>{p.title ? ` “${p.title}”` : ""} on GitHub, with a comment.</li>)}
           {plan.cards.length > 0 && <li>{plan.cards.length === 1 ? "Orca archives 1 agent card: its agent stops and its worktree goes." : `Orca archives ${plan.cards.length} agent cards: their agents stop and their worktrees go.`}</li>}
           {plan.prs.length === 0 && plan.cards.length === 0 && <li>No PR or agent card changes.</li>}
         </ul>
-        {error && <p className="text-destructive text-[13px]" data-slot="task-close-error">{error}</p>}
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button variant="destructive" data-slot="task-close-confirm" disabled={busy} onClick={() => void close()}>
+        {error && <p className="text-destructive text-xs break-words" data-slot="task-close-error">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button type="button" size="sm" variant="destructive" data-slot="task-close-confirm" disabled={busy} onClick={() => void close()}>
             {plan.prs.length ? `Close task and ${plan.prs.length === 1 ? "PR" : `${plan.prs.length} PRs`}` : "Close task"}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </div>
+      </div>
+    </dialog>
   );
 }
 

@@ -173,7 +173,7 @@ describe("a task's quick actions", () => {
     await waitFor(() => rowOf(1));
     await contextmenu(rowOf(1));
     await pick("Close task");
-    const dialog = await waitFor(() => document.body.querySelector<HTMLElement>('[data-slot="task-close-dialog"]'));
+    const dialog = await waitFor(() => document.body.querySelector<HTMLDialogElement>('[data-slot="task-close-dialog"][open]'));
     expect([...dialog.querySelectorAll('[data-slot="task-close-pr"]')].map((li) => li.textContent)).toEqual(['Orca closes PR r#8 “feat” on GitHub, with a comment.']);
     expect(dialog.textContent).toContain("Orca archives 1 agent card");
     expect(dialog.textContent).toContain("The task shows “closed without delivery”.");
@@ -181,7 +181,7 @@ describe("a task's quick actions", () => {
     expect(confirm.textContent).toBe("Close task and PR");
     await act(async () => { confirm.click(); await flush(); await flush(); });
     expect(apiFake.taskCalls.filter(([k]) => k === "close")).toEqual([["close", { id: 1 }]]);
-    await waitFor(() => !document.body.querySelector('[data-slot="task-close-dialog"]'));
+    await waitFor(() => !dialog.isConnected || !(dialog as HTMLDialogElement).open);
     expect(location.pathname).toBe("/"); // a click in the dialog never opens the task under it
     expect(apiFake.tasksData.find((t) => t.id === 1)!.shown).toBe("closed without delivery");
   });
