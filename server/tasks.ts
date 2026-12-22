@@ -9,7 +9,7 @@ import { agentBranch } from "../shared/agents";
 import { ORCHESTRATOR_REPO } from "../web/src/workstream";
 import { ERRAND_REPO } from "../shared/errands";
 import {
-  branchPrCounts, doneRefusal, parseAgentRef, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, statusLabel, taskProblems, taskRef, taskShownState,
+  agentText, branchPrCounts, doneRefusal, linkPrRefusal, parseAgentRef, secondAgentNote, splitTaskText, taskPrHolder, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, statusLabel, taskProblems, taskRef, taskShownState,
   type Task, type TaskAgentLink, type TaskKind, type TaskOrigin, type TaskPrLink, type TaskStatus, type TaskView,
 } from "../shared/tasks";
 import { splitSource, withSource, type TaskSource } from "../shared/taskSource";
@@ -33,15 +33,10 @@ const toTask = (r: Row): Task => ({
   createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), ...(r.done_at !== null ? { doneAt: Number(r.done_at) } : {}),
 });
 
-/** Add the agents, the PRs and the shown state to tasks, in three queries for the whole list. */
-async function views(tasks: Task[]): Promise<TaskView[]> {
-  if (!tasks.length) return [];
-  const ids = tasks.map((t) => t.id);
-  const { agentRows, linkRows, branchRows } = await db.withRetry(async (sql) => ({
-    agentRows: await sql`
-      SELECT ta.task_id, ta.workstream_id, ta.linked_at, ta.linked_by, w.repo, w.branch, w.archived_at
-      FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
-      WHERE ta.task_id IN ${sql(ids)} ORDER BY ta.linked_at, ta.workstream_id` as Record<string, unknown>[],
+/** The PR rows of tasks: explicit task_pr links, and the PRs of each live agent's branch. A branch PR
+ *  another task links explicitly is that task's (one PR per task: a split PR leaves the first task). */
+async function prRows(sql: Bun.SQL, ids: number[]): Promise<{ linkRows: Record<string, unknown>[]; branchRows: Record<string, unknown>[] }> {
+  return {
     linkRows: await sql`
       SELECT tp.task_id, tp.repo, tp.number, p.state, p.title, p.url, p.branch
       FROM task_pr tp LEFT JOIN pr_state p ON p.user_id = tp.user_id AND p.repo = tp.repo AND p.number = tp.number
@@ -53,26 +48,47 @@ async function views(tasks: Task[]): Promise<TaskView[]> {
       FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
       JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
       WHERE ta.task_id IN ${sql(ids)} AND w.repo <> ${ORCHESTRATOR_REPO} AND w.repo <> ${ERRAND_REPO} AND w.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM task_pr x WHERE x.user_id = p.user_id AND x.repo = p.repo AND x.number = p.number AND x.task_id <> ta.task_id)
       ORDER BY p.number` as Record<string, unknown>[],
+  };
+}
+
+const opt = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
+
+/** One task's PRs from `prRows`: the explicit links first, then the branch PRs that count. */
+function prsOf(t: Task, { linkRows, branchRows }: Awaited<ReturnType<typeof prRows>>): TaskPrLink[] {
+  const prs: TaskPrLink[] = linkRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
+    repo: String(r.repo), number: Number(r.number), via: "link" as const,
+    ...(opt(r.state) ? { state: opt(r.state) } : {}), ...(opt(r.title) ? { title: opt(r.title) } : {}),
+    ...(opt(r.url) ? { url: opt(r.url) } : {}), ...(opt(r.branch) ? { branch: opt(r.branch) } : {}),
+  }));
+  for (const r of branchRows.filter((x) => Number(x.task_id) === t.id)) {
+    if (prs.some((p) => p.repo === r.repo && p.number === Number(r.number))) continue;
+    const pr = { state: String(r.state), ...(r.merged_at !== null ? { mergedAt: Number(r.merged_at) } : {}), ...(r.closed_at !== null ? { closedAt: Number(r.closed_at) } : {}) };
+    if (!branchPrCounts(pr, t.createdAt)) continue;
+    prs.push({ repo: String(r.repo), number: Number(r.number), state: String(r.state), title: String(r.title ?? ""), url: String(r.url ?? ""), branch: String(r.branch), via: "branch" });
+  }
+  return prs;
+}
+
+/** Add the agents, the PRs and the shown state to tasks, in three queries for the whole list. */
+async function views(tasks: Task[]): Promise<TaskView[]> {
+  if (!tasks.length) return [];
+  const ids = tasks.map((t) => t.id);
+  const { agentRows, rows } = await db.withRetry(async (sql) => ({
+    agentRows: await sql`
+      SELECT ta.task_id, ta.workstream_id, ta.linked_at, ta.linked_by, w.repo, w.branch, w.archived_at
+      FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
+      WHERE ta.task_id IN ${sql(ids)} ORDER BY ta.linked_at, ta.workstream_id` as Record<string, unknown>[],
+    rows: await prRows(sql, ids),
   }));
   await joinSources(tasks.flatMap((t) => (t.source ? [t.source] : [])));
-  const opt = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
   return tasks.map((t) => {
     const agentsOf: TaskAgentLink[] = agentRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
       workstreamId: Number(r.workstream_id), repo: String(r.repo), branch: String(r.branch ?? ""), archived: r.archived_at !== null,
       linkedAt: Number(r.linked_at), linkedBy: String(r.linked_by), chat: taskAgentChat({ repo: String(r.repo), branch: String(r.branch ?? "") }),
     }));
-    const prs: TaskPrLink[] = linkRows.filter((r) => Number(r.task_id) === t.id).map((r) => ({
-      repo: String(r.repo), number: Number(r.number), via: "link" as const,
-      ...(opt(r.state) ? { state: opt(r.state) } : {}), ...(opt(r.title) ? { title: opt(r.title) } : {}),
-      ...(opt(r.url) ? { url: opt(r.url) } : {}), ...(opt(r.branch) ? { branch: opt(r.branch) } : {}),
-    }));
-    for (const r of branchRows.filter((x) => Number(x.task_id) === t.id)) {
-      if (prs.some((p) => p.repo === r.repo && p.number === Number(r.number))) continue;
-      const pr = { state: String(r.state), ...(r.merged_at !== null ? { mergedAt: Number(r.merged_at) } : {}), ...(r.closed_at !== null ? { closedAt: Number(r.closed_at) } : {}) };
-      if (!branchPrCounts(pr, t.createdAt)) continue;
-      prs.push({ repo: String(r.repo), number: Number(r.number), state: String(r.state), title: String(r.title ?? ""), url: String(r.url ?? ""), branch: String(r.branch), via: "branch" });
-    }
+    const prs = prsOf(t, rows);
     return { ...t, agents: agentsOf, prs, shown: taskShownState(t, prs) };
   });
 }
@@ -191,17 +207,30 @@ export async function resolveAgent(ref: string): Promise<{ workstreamId: number;
   return { workstreamId: Number(rows[0]!.id), ...a };
 }
 
-export type LinkInput = { agents?: string[]; prs?: string[]; remove?: boolean; by: string; defaultRepo?: string };
+export type LinkInput = { agents?: string[]; prs?: string[]; remove?: boolean; force?: boolean; by: string; defaultRepo?: string };
 
 /** Link (or unlink) agents and PRs to a task. With both, each agent links to each PR too (agent_pr):
- *  one PR may belong to many agents, one agent may have many PRs. */
+ *  one PR may belong to many agents, one agent may have many PRs. One PR per task: a PR on a task
+ *  that has another open or merged PR, or two new PRs at once, is refused unless `force` (a takeover). */
 export async function link(id: number, input: LinkInput, now = Date.now()): Promise<TaskView> {
-  await must(id);
+  const t = await must(id);
   const prs = (input.prs ?? []).map((p) => {
     const ref = parsePrRef(p, input.defaultRepo);
     if (!ref) throw new TaskError(`--pr must be <repo>#<number> (got "${p}")`);
     return ref;
   });
+  if (!input.remove && !input.force) {
+    const fresh = prs.filter((p, i) => !t.prs.some((x) => x.repo === p.repo && x.number === p.number) && prs.findIndex((x) => x.repo === p.repo && x.number === p.number) === i);
+    for (const p of fresh) {
+      const holder = taskPrHolder(t.prs, p);
+      if (holder) throw new TaskError(linkPrRefusal(id, holder, p));
+    }
+    if (fresh.length > 1) {
+      const refs = fresh.map((p) => `${p.repo}#${p.number}`);
+      throw new TaskError(`refused: one PR per task, and ${refs.join(", ")} are ${refs.length} PRs. Link ${refs[0]} to ${taskRef(id)}; `
+        + `make a new task for each other PR (orca task add --title "…", then orca task link <new id> --pr <repo>#<n>), or give --force to link them all to ${taskRef(id)}`);
+    }
+  }
   const sessions = await Promise.all((input.agents ?? []).map(resolveAgent));
   if (!prs.length && !sessions.length) throw new TaskError("name what to link: --agent <name or repo/branch> and/or --pr <repo>#<n>");
   await db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
@@ -222,63 +251,109 @@ export async function link(id: number, input: LinkInput, now = Date.now()): Prom
   return must(id);
 }
 
-/** Link a workstream to tasks (spawn and send). Makes the live row if it is not there yet. */
-export async function linkWorkstream(ids: number[], repo: string, branch: string, by: string, now = Date.now()): Promise<void> {
-  if (!ids.length) return;
+/** Link a workstream to tasks (spawn and send). Makes the live row if it is not there yet. One agent
+ *  per task is the aim, not a rule: a task that has another live agent still links, and the answer
+ *  is a note for the verb to print ("" when there is none). */
+export async function linkWorkstream(ids: number[], repo: string, branch: string, by: string, now = Date.now()): Promise<string> {
+  if (!ids.length) return "";
   const ws = await db.workstreamId(repo, branch);
-  await db.withRetry(async (sql) => {
+  const others = await db.withRetry(async (sql) => {
     for (const id of ids) await sql`INSERT INTO task_agent (user_id, task_id, workstream_id, linked_at, linked_by) VALUES (${user()}, ${id}, ${ws}, ${now}, ${by}) ON CONFLICT DO NOTHING`;
     await sql`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id IN ${sql(ids)}`;
+    return await sql`
+      SELECT ta.task_id, w.repo, w.branch FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
+      WHERE ta.task_id IN ${sql(ids)} AND ta.workstream_id <> ${ws} AND w.archived_at IS NULL ORDER BY ta.task_id, ta.linked_at` as { task_id: string | number; repo: string; branch: string }[];
   });
   await markStarted(ids, now);
+  return ids.map((id) => secondAgentNote(id, others.filter((r) => Number(r.task_id) === id).map((r) => agentText({ repo: r.repo, branch: r.branch, archived: false })))).join("");
 }
 
-/** Link a PR to every task a branch's workstream (live or archived) is linked to: `agent_pr` and
- *  `task_pr`, so a task still shows its delivery once the workstream archives and the live
- *  branch-join (`views`'s `branchRows`) no longer sees it. Called when Orca opens the PR (autoPr)
- *  and when the board first sees one on the branch (prSync) — a no-op where no task is linked. */
-export async function linkPrToTasks(repo: string, branch: string, number: number, by: string, now = Date.now()): Promise<void> {
-  await db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
+/** What `placePr` did with a PR: the tasks it linked to, or the task it made for it. */
+export type PrPlacement = { linked: number[]; split?: { id: number; from: number } };
+
+/** One PR per task. Place a branch's PR on the tasks its workstream is linked to (in `tx`, under a
+ *  lock per PR): link it to each such task that has no other open or merged PR. When every such task
+ *  has one, make ONE new task for it (title from the PR; kind, source and owner from the first task;
+ *  the text links back), unless the PR is linked to a task already or does not count for the first
+ *  task (an old PR on a reused branch). */
+async function placePr(tx: Bun.SQL, repo: string, branch: string, number: number, by: string, now: number): Promise<PrPlacement> {
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${`orca-task-pr:${user()}:${repo}#${number}`}))`;
+  const taskRows = await tx`
+    SELECT DISTINCT t.* FROM task t JOIN task_agent ta ON ta.task_id = t.id JOIN workstream w ON w.id = ta.workstream_id
+    WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch} ORDER BY t.id` as Row[];
+  if (!taskRows.length) return { linked: [] };
+  const linkedTo = new Set((await tx`SELECT task_id FROM task_pr WHERE user_id = ${user()} AND repo = ${repo} AND number = ${number}` as { task_id: string | number }[]).map((r) => Number(r.task_id)));
+  const candidates = taskRows.map(toTask).filter((t) => !linkedTo.has(t.id));
+  if (!candidates.length) return { linked: [] };
+  const rows = await prRows(tx, candidates.map((t) => t.id));
+  const free = candidates.filter((t) => !taskPrHolder(prsOf(t, rows), { repo, number }));
+  const linkTo = async (id: number) => {
+    await tx`INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by) VALUES (${user()}, ${id}, ${repo}, ${number}, ${now}, ${by}) ON CONFLICT DO NOTHING`;
+    await tx`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id = ${id}`;
+  };
+  if (free.length) {
+    for (const t of free) await linkTo(t.id);
+    return { linked: free.map((t) => t.id) };
+  }
+  if (linkedTo.size) return { linked: [] };
+  const first = candidates[0]!;
+  const [pr] = await tx`SELECT state, title, merged_at, closed_at FROM pr_state WHERE user_id = ${user()} AND repo = ${repo} AND number = ${number}` as Record<string, unknown>[];
+  const settled = pr ? { state: String(pr.state), ...(pr.merged_at !== null ? { mergedAt: Number(pr.merged_at) } : {}), ...(pr.closed_at !== null ? { closedAt: Number(pr.closed_at) } : {}) } : { state: "OPEN" };
+  if (!branchPrCounts(settled, first.createdAt)) return { linked: [] };
+  const title = (String(pr?.title ?? "").trim() || `${repo}#${number}`).slice(0, 200);
+  const [made] = await tx`
+    INSERT INTO task (user_id, title, text, kind, repo, status, owner_agent, origin, created_at, updated_at)
+    VALUES (${user()}, ${title}, ${withSource(splitTaskText(first, { repo, number }), first.source)}, ${first.kind}, ${repo}, 'in_progress', ${first.owner ?? null}, 'agent', ${now}, ${now})
+    RETURNING id` as { id: string | number }[];
+  const id = Number(made!.id);
+  await linkTo(id);
+  return { linked: [id], split: { id, from: first.id } };
+}
+
+/** Link a PR to the tasks a branch's workstream (live or archived) is linked to: `agent_pr` and
+ *  `task_pr` (one PR per task: `placePr`), so a task still shows its delivery once the workstream
+ *  archives and the live branch-join (`views`'s `branchRows`) no longer sees it. Called when Orca
+ *  opens the PR (autoPr) and when the board first sees one on the branch (prSync) — a no-op where
+ *  no task is linked. */
+export async function linkPrToTasks(repo: string, branch: string, number: number, by: string, now = Date.now()): Promise<PrPlacement> {
+  return db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
     await tx`
       INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by)
       SELECT w.user_id, w.id, ${repo}, ${number}, ${now}, ${by}
       FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
       WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch}
       ON CONFLICT DO NOTHING`;
-    const linked = await tx`
-      INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by)
-      SELECT DISTINCT w.user_id, ta.task_id, ${repo}, ${number}, ${now}, ${by}
-      FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
-      WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch}
-      ON CONFLICT DO NOTHING RETURNING task_id` as { task_id: string | number }[];
-    if (linked.length) await tx`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id IN ${tx(linked.map((r) => Number(r.task_id)))}`;
+    return placePr(tx, repo, branch, number, by, now);
   }));
 }
 
 /** Catch up every task-linked workstream whose branch has a PR with no `agent_pr` / `task_pr` link
  *  yet: a task linked (or a workstream archived) before `linkPrToTasks` existed. Run once at
  *  startup (primary.whenUp), so an old task shows the right state without a manual `orca task
- *  link`. Idempotent: a rerun links nothing new. Returns how many tasks got a new PR link. */
+ *  link`. Each PR goes through `placePr`, so the sweep keeps one PR per task too. Idempotent: a
+ *  rerun links nothing new. Returns how many tasks got a new PR link (a new task counts). */
 export async function sweepPrLinks(by: string, now = Date.now()): Promise<number> {
-  return db.withRetry((sql) => sql.begin(async (tx: Bun.SQL) => {
-    await tx`
+  const pending = await db.withRetry(async (sql) => {
+    await sql`
       INSERT INTO agent_pr (user_id, workstream_id, repo, number, linked_at, linked_by)
       SELECT DISTINCT w.user_id, w.id, p.repo, p.number, ${now}, ${by}
       FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
       JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
       WHERE w.user_id = ${user()} AND NOT EXISTS (SELECT 1 FROM agent_pr x WHERE x.workstream_id = w.id AND x.repo = p.repo AND x.number = p.number)
       ON CONFLICT DO NOTHING`;
-    const linked = await tx`
-      INSERT INTO task_pr (user_id, task_id, repo, number, linked_at, linked_by)
-      SELECT DISTINCT w.user_id, ta.task_id, p.repo, p.number, ${now}, ${by}
+    return await sql`
+      SELECT DISTINCT p.repo, w.branch, p.number
       FROM workstream w JOIN task_agent ta ON ta.workstream_id = w.id
       JOIN pr_state p ON p.user_id = w.user_id AND p.repo = w.repo AND p.branch = w.branch
       WHERE w.user_id = ${user()} AND NOT EXISTS (SELECT 1 FROM task_pr x WHERE x.task_id = ta.task_id AND x.repo = p.repo AND x.number = p.number)
-      ON CONFLICT DO NOTHING RETURNING task_id` as { task_id: string | number }[];
-    const ids = [...new Set(linked.map((r) => Number(r.task_id)))];
-    if (ids.length) await tx`UPDATE task SET updated_at = ${now} WHERE user_id = ${user()} AND id IN ${tx(ids)}`;
-    return ids.length;
-  }));
+      ORDER BY p.number` as { repo: string; branch: string; number: string | number }[];
+  });
+  const touched = new Set<number>();
+  for (const r of pending) {
+    const placed = await db.withRetry((sql) => sql.begin((tx: Bun.SQL) => placePr(tx, r.repo, r.branch, Number(r.number), by, now)));
+    for (const id of placed.linked) touched.add(id);
+  }
+  return touched.size;
 }
 
 /** An agent session's tasks and PRs: its agent_pr rows plus the PRs of its own branch. */

@@ -448,8 +448,10 @@ async function autoPr(cfg: OrcaConfig, repoName: string, branch: string, run: ag
     if (!pr) return undefined;
     void mergeQueue.tick(cfg).catch(() => {}); // a branch already marked merge-when-green is picked up now
     // So a task linked to this workstream shows the PR even once the workstream later archives.
-    await tasks.linkPrToTasks(repoName, branch, pr.number, "orca:autopr").catch(db.logUnlessDown("orca: task PR link failed"));
-    return `Orca opened PR #${pr.number}${pr.head !== branch ? ` from ${pr.head}` : ""}: ${pr.url}`;
+    // One PR per task: a second PR gets its own task (tasks.placePr), and the report says so.
+    const placed = await tasks.linkPrToTasks(repoName, branch, pr.number, "orca:autopr").catch((e: unknown) => { db.logUnlessDown("orca: task PR link failed")(e); return undefined; });
+    const split = placed?.split ? ` It has its own task ${taskRef(placed.split.id)}: ${taskRef(placed.split.from)} has a PR already (one PR per task).` : "";
+    return `Orca opened PR #${pr.number}${pr.head !== branch ? ` from ${pr.head}` : ""}: ${pr.url}${split}`;
   } catch (e) {
     return `Orca could not open its PR: ${e instanceof Error ? e.message : String(e)}`;
   }
@@ -913,8 +915,8 @@ async function linkSpawnTasks(ids: number[], w: { repo: string; branch: string; 
   const by = `agent:${w.agent}`;
   try {
     if (ids.length) {
-      await tasks.linkWorkstream(ids, w.repo, w.branch, by);
-      return ` Linked to ${ids.map(taskRef).join(", ")}.`;
+      const note = await tasks.linkWorkstream(ids, w.repo, w.branch, by);
+      return ` Linked to ${ids.map(taskRef).join(", ")}.${note}`;
     }
     const t = await tasks.create({ title: w.title || w.branch, text: w.objective, kind: "code", repo: w.repo, owner: w.agent, status: "in_progress", origin: "agent", ...(w.source ? { source: w.source } : {}) });
     await tasks.linkWorkstream([t.id], w.repo, w.branch, by);
@@ -956,7 +958,7 @@ async function spawnErrand(cfg: OrcaConfig, agentName: string, args: ToolArgs, o
     : await tasks.create({ title: title ?? titleFromPrompt(brief.objective ?? ""), text: brief.objective ?? "", kind, owner: agentName, status: "in_progress", origin: "agent", ...(source ? { source } : {}) });
   const id = ids[0] ?? made!.id;
   const r = await errands.start(cfg, id, { prompt, model: String(args.model), ...(title ? { title } : {}), fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}`, ...(secretEnv.length ? { secrets: secretEnv } : {}) });
-  return `Spawned errand ${ERRAND_REPO}/${r.branch} "${r.title}" for ${taskRef(id)}${made ? ` (new task${made.source ? ` from the user's message ${made.source.messageIds.map((m) => `#${m}`).join(", ")}` : ""})` : ""}, in ${r.cwd}: no repo, branch or PR.${given} Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
+  return `Spawned errand ${ERRAND_REPO}/${r.branch} "${r.title}" for ${taskRef(id)}${made ? ` (new task${made.source ? ` from the user's message ${made.source.messageIds.map((m) => `#${m}`).join(", ")}` : ""})` : ""}, in ${r.cwd}: no repo, branch or PR.${given}${r.note} Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
 }
 
 /** `orca task assign <id> --new [--model m] [--to <agent>]`: an errand for a non-code task, briefed
@@ -976,7 +978,7 @@ async function assignNew(cfg: OrcaConfig, agentName: string, words: string[], ar
   // A task made from the user's message (its source) hands the errand the user's own words too.
   const prompt = workerBrief(brief) + briefSourceSection(t.source?.messages ?? []);
   const r = await errands.start(cfg, id, { prompt, model, fields: { orchestrated: true, ...restricted }, origin, by: `agent:${agentName}` });
-  return `Assigned ${taskRef(id)} "${t.title}" to a new errand ${ERRAND_REPO}/${r.branch} on ${model}, in ${r.cwd}. Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
+  return `Assigned ${taskRef(id)} "${t.title}" to a new errand ${ERRAND_REPO}/${r.branch} on ${model}, in ${r.cwd}.${r.note} Send to it with orca send --task ${taskRef(id)} "<message>". End your turn; you are woken when it finishes.`;
 }
 
 /** What `orca send` / `orca address` print when their message replaced the agent's own queued one. */
@@ -1263,7 +1265,7 @@ export async function tool(cfg: OrcaConfig, verb: string, args: ToolArgs = {}): 
       // `--task <id>` (repeatable): the workstream now works on these tasks too. The message went; a
       // failed link only says so.
       const linked = taskList.length
-        ? await tasks.linkWorkstream(taskList, repo.name, branch, `agent:${ag.name}`).then(() => ` Linked to ${taskList.map(taskRef).join(", ")}.`, (e: Error) => ` Not linked to ${taskList.map(taskRef).join(", ")}: ${e.message}.`)
+        ? await tasks.linkWorkstream(taskList, repo.name, branch, `agent:${ag.name}`).then((note) => ` Linked to ${taskList.map(taskRef).join(", ")}.${note}`, (e: Error) => ` Not linked to ${taskList.map(taskRef).join(", ")}: ${e.message}.`)
         : "";
       const sent = (status === "queued"
         ? `Queued as message #${queuedId ?? "?"} behind the run in flight; it is sent when that finishes.${given} To correct it before then: send again with the whole message.`

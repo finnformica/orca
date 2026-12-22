@@ -60,6 +60,25 @@ A task's PRs are the `task_pr` rows plus the PRs of the branches of its linked a
 counts only when it is open, or when it merged or closed after the task was made. This copies
 chorca's `taskBranchPrUrls`: an old PR on a reused branch does not deliver a new task.
 
+### One PR per task, one agent per task (rules in code)
+
+The tables stay many to many. The rules below are in code (`server/tasks.ts`, `shared/tasks.ts`),
+not in the schema. Old tasks with many PRs keep them and show them all. No old row changes.
+
+- A task has one PR. A task "has a PR" when a linked PR is open or merged. A closed PR does not
+  count, so a replacement PR links.
+- A second PR on a worker's branch gets a new task (`placePr`). Orca opens the PR (autoPr), the
+  PR sync sees it first, or the startup sweep finds it. The new task gets the PR's title. It
+  copies the kind, the source and the owner of the first task. Its text links back to the first
+  task. The worker report says "It has its own task tN".
+- A branch PR that another task links explicitly is that task's. The first task does not show
+  it through its agent's branch.
+- `orca task link --pr` refuses a second PR, and two new PRs in one call. The refusal names the
+  new-task path. `--force` links it anyway (a takeover). `POST /api/tasks/<id>/link` takes
+  `force: true`.
+- A task has one agent, as an aim only. `spawn --task`, `send --task` and `task link --agent` link
+  a second live agent. The answer adds a note: "tN now has 2 agents …".
+
 Every table has `user_id`, as every other Orca table does.
 
 ## 4. The task record
@@ -218,7 +237,7 @@ Verbs:
 | `orca task show <id>` | One task: text, note, report, agents (with chat), PRs. |
 | `orca task status <id> pending\|in_progress [--note "…"]` | Set the status and note. |
 | `orca task done <id> [--report "…"] [--no-pr]` | Mark it done, with a delivery record. |
-| `orca task link <id> [--agent a]… [--pr r#n]… [--remove]` | Link agents and PRs. With both, the agents link to the PRs too. |
+| `orca task link <id> [--agent a]… [--pr r#n] [--force] [--remove]` | Link agents and a PR. With both, the agents link to the PR too. A second PR is refused unless `--force` (§3). |
 | `orca task assign <id> --to <agent>` | Set the owner agent. |
 | `orca spawn … [--task <id>]… [--source <id>\|none]` | Link the new worker to the tasks. No `--task`: Orca makes a task. In a user wake, the new task links to the user's message and the brief gets the user's words (§13). |
 | `orca send … [--task <id>]…` | Link the workstream to the tasks. |

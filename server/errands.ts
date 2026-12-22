@@ -46,7 +46,7 @@ export type StartInput = { prompt: string; model: string; title?: string; fields
 
 /** Start a task's errand and link the session to the task. Refuses a code task, a done task, and a
  *  task whose errand is already live (send to it instead). */
-export async function start(cfg: OrcaConfig, taskId: number, input: StartInput): Promise<{ branch: string; cwd: string; title: string; runId: string }> {
+export async function start(cfg: OrcaConfig, taskId: number, input: StartInput): Promise<{ branch: string; cwd: string; title: string; runId: string; note: string }> {
   const task = await tasks.get(taskId);
   if (!task) throw new Error(`no task ${taskRef(taskId)} (orca task list)`);
   const refusal = errandRefusal(task);
@@ -64,8 +64,8 @@ export async function start(cfg: OrcaConfig, taskId: number, input: StartInput):
     ...(input.secrets?.length ? { secrets: input.secrets } : {}),
   });
   await db.patchEnrichment(ERRAND_REPO, branch, { sessionId: receipt.sessionId });
-  await tasks.linkWorkstream([taskId], ERRAND_REPO, branch, input.by);
-  return { branch, cwd, title, runId: receipt.runId };
+  const note = await tasks.linkWorkstream([taskId], ERRAND_REPO, branch, input.by);
+  return { branch, cwd, title, runId: receipt.runId, note };
 }
 
 /** Send the next message to a task's errand: a resume of its session by the handover ladder, or

@@ -11,7 +11,7 @@ type Args = Record<string, unknown> & { _?: string[] };
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const many = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined ? [] : [v]).map(String).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
 
-const SWITCHES = ["no-pr", "remove", "all", "no-source"] as const;
+const SWITCHES = ["no-pr", "remove", "all", "no-source", "force"] as const;
 
 export const TASK_USAGE = "usage: orca task add|list|show|status|done|link|assign (orca task <sub> with no id shows its flags)";
 
@@ -91,10 +91,14 @@ export async function taskTool(cfg: OrcaConfig, agent: string, words: string[], 
           : `Marked done: ${brief(t)}. Its shown state is "${t.shown}" until its PRs settle.`;
       }
       case "link": {
-        const id = idOf(words, "link", "[--agent <name or repo/branch>]… [--pr <repo>#<n>]… [--remove]");
+        const id = idOf(words, "link", "[--agent <name or repo/branch>]… [--pr <repo>#<n>] [--force] [--remove]");
         const remove = args.remove !== undefined;
-        const t = await tasks.link(id, { agents: many(args.agent), prs: many(args.pr), remove, by, ...(repoOf(cfg, args.repo) ? { defaultRepo: repoOf(cfg, args.repo) } : {}) });
-        return `${remove ? "Unlinked" : "Linked"}. ${brief(t)}: ${t.agents.length} agent${t.agents.length === 1 ? "" : "s"}, ${t.prs.length} PR${t.prs.length === 1 ? "" : "s"}.`;
+        const given = many(args.agent);
+        const t = await tasks.link(id, { agents: given, prs: many(args.pr), remove, force: args.force !== undefined, by, ...(repoOf(cfg, args.repo) ? { defaultRepo: repoOf(cfg, args.repo) } : {}) });
+        // One agent per task is the aim, not a rule: a second live agent links, and the answer says so.
+        const live = t.agents.filter((a) => !a.archived);
+        const note = !remove && given.length && live.length > 1 ? ` Note: ${taskRef(id)} has ${live.length} agents; the aim is one agent per task.` : "";
+        return `${remove ? "Unlinked" : "Linked"}. ${brief(t)}: ${t.agents.length} agent${t.agents.length === 1 ? "" : "s"}, ${t.prs.length} PR${t.prs.length === 1 ? "" : "s"}.${note}`;
       }
       case "assign": {
         const id = idOf(words, "assign", "--to <agent>");
