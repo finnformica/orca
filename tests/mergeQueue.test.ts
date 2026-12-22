@@ -13,6 +13,8 @@ import * as gh from "../server/gh";
 import * as git from "../server/git";
 import * as mergeQueue from "../server/mergeQueue";
 import * as orchestrator from "../server/orchestrator";
+import * as prSync from "../server/prSync";
+import * as tasks from "../server/tasks";
 import * as verbs from "../server/verbs";
 import { run } from "../server/run";
 import { parseConfigDocument, type OrcaConfig, type RepoConfig } from "../server/config";
@@ -226,6 +228,62 @@ test("M5: auto-PR opens a finished worker's branch as a ready PR, titled from th
   await run(["git", "-C", wt, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "Add more"]);
   expect((await verbs.openWorkerPr(r, "feat", wt, { response: "follow-up" }))?.number).toBe(123);
   expect(await posts()).toBe(before + 1);
+  delete process.env.ORCA_PRLIST_DONE_FIXTURE;
+  await rm(remote, { recursive: true, force: true });
+});
+
+test("M5d: auto-PR opens no PR when another PR carries the work, and says why", async () => {
+  // factory-controlled-test 2026-12-22: a takeover workstream pushed to PR 1816's branch
+  // (product-improvements) and kept the commits on its own branch too. autoPr opened PR 1885 from
+  // its own branch, then PR 1886 after the user closed 1885.
+  const remote = join(await mkdtemp(join(tmpdir(), "orca-origin-")), "origin.git");
+  await run(["git", "clone", "-q", "--bare", repoPath, remote]);
+  await run(["git", "-C", repoPath, "remote", "add", "origin", remote]);
+  await run(["git", "-C", repoPath, "fetch", "-q", "origin"]);
+  const r = repo({ autoPr: true });
+  const wt = join(r.worktreeRoot, "takeover");
+  await run(["git", "-C", repoPath, "worktree", "add", "-b", "takeover", wt]);
+  await db.patchEnrichment("r", "takeover", { title: "Ready PR 1816", orchestrated: true });
+  await writeFile(join(wt, "fix.ts"), "export {};\n");
+  await run(["git", "-C", wt, "add", "fix.ts"]);
+  await run(["git", "-C", wt, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "Fix the review"]);
+  const tip = await git.headSha(wt);
+  const posts = async () => (await ghArgs()).split("\n").filter((l) => l.startsWith("POST /repos/acme/app/pulls "));
+  const open = (number: number, branch: string, sha: string) => ({ number, title: `PR ${number}`, headRefName: branch, headRefOid: sha, baseRefName: "main", url: `u${number}`, state: "OPEN", isDraft: false, mergeable: "MERGEABLE", reviewDecision: "", statusCheckRollup: [], comments: [], author: { login: "someone" }, reviews: [], labels: [] });
+  const attempt = async () => {
+    let why: string | undefined;
+    expect(await verbs.openWorkerPr(r, "takeover", wt, { response: "done" }, (w) => { why = w; })).toBeUndefined();
+    return why;
+  };
+
+  // 1) The workstream's task already links an open PR: one PR per task.
+  await setPrListFixture([open(1900, "other-work", "e".repeat(40))]);
+  const t = await tasks.create({ title: "Ready PR 1816" });
+  await db.workstreamId("r", "takeover");
+  await tasks.linkWorkstream([t.id], "r", "takeover", "agent:chief");
+  await prSync.openPrs(r); // pr_state has #1900 open
+  await tasks.link(t.id, { prs: ["r#1900"], by: "agent:chief" });
+  expect(await attempt()).toBe(`t${t.id} already has open PR #1900 (one PR per task)`);
+  await tasks.link(t.id, { prs: ["r#1900"], remove: true, by: "agent:chief" });
+
+  // 2) An open PR's head is the tip.
+  await setPrListFixture([open(1900, "other-work", "e".repeat(40)), open(1816, "product-improvements", tip)]);
+  expect(await attempt()).toBe(`open PR #1816 (product-improvements) already contains takeover's head commit ${tip.slice(0, 7)}`);
+  // 2b) The tip is inside an open PR's branch (the takeover pushed it there; a later commit is on top).
+  await run(["git", "-C", wt, "push", "-q", "origin", "HEAD:product-improvements"]);
+  await setPrListFixture([open(1900, "other-work", "e".repeat(40)), open(1816, "product-improvements", "f".repeat(40))]);
+  expect(await attempt()).toBe(`open PR #1816 (product-improvements) already contains takeover's head commit ${tip.slice(0, 7)}`);
+
+  // 3) A PR from this branch was closed without merge: do not open it again.
+  await setPrListFixture([open(1900, "other-work", "e".repeat(40))]);
+  await setDonePrListFixture([{ number: 1885, title: "Ready PR 1816", headRefName: "takeover", headRefOid: tip, baseRefName: "main", url: "u1885", state: "CLOSED", closedAt: new Date().toISOString(), isDraft: false, author: { login: "me" } }]);
+  expect(await attempt()).toBe("PR #1885 from takeover was closed without merge");
+  expect(await posts()).toEqual([]);
+
+  // None of the three: the PR opens.
+  await setDonePrListFixture([]);
+  expect((await verbs.openWorkerPr(r, "takeover", wt, { response: "done" }, () => { throw new Error("no skip expected"); }))?.number).toBe(123);
+  expect(await posts()).toHaveLength(1);
   delete process.env.ORCA_PRLIST_DONE_FIXTURE;
   await rm(remote, { recursive: true, force: true });
 });

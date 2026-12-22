@@ -271,6 +271,12 @@ const commitExists = (cwd: string, ref: string) =>
 /** The commit the worktree's HEAD (or `ref`) points at. */
 export const headSha = (worktreePath: string, ref = "HEAD"): Promise<string> => git(worktreePath, "rev-parse", ref).then((s) => s.trim());
 
+/** The origin branches whose remote-tracking ref contains `sha` (one `for-each-ref --contains`,
+ *  no fetch): a push to another branch updates its tracking ref, so a takeover's commit shows here. */
+export const remoteBranchesContaining = (repoPath: string, sha: string): Promise<string[]> =>
+  git(repoPath, "for-each-ref", "--contains", sha, "--format=%(refname:lstrip=3)", "refs/remotes/origin")
+    .then((s) => s.split("\n").map((l) => l.trim()).filter((l) => l && l !== "HEAD"), () => []);
+
 /** The branch checked out in the worktree, or undefined on a detached HEAD. A worker may leave its
  *  worktree on a branch other than the workstream's (2026-12-16: a follow-up fix on a new branch). */
 export const currentBranch = (worktreePath: string): Promise<string | undefined> =>

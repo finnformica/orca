@@ -439,13 +439,15 @@ async function ladder(cfg: OrcaConfig, repoName: string, branch: string, e: db.F
 /** The repo's `mergePolicy.autoPr`: a clean finish opens the branch's PR (verbs.openWorkerPr), and
  *  a branch marked merge-when-green before it had one joins the queue. A run waiting on GitHub CI
  *  (`ciPending`) opens it too: a pull_request workflow runs only on a PR. Returns the line the worker
- *  report carries, or nothing. A failure is reported, never thrown — the report still goes. */
+ *  report carries, or nothing. A failure is reported, never thrown — the report still goes. A skip
+ *  because another PR carries the work (verbs.openWorkerPr) is said on the same line. */
 async function autoPr(cfg: OrcaConfig, repoName: string, branch: string, run: agent.RunFinished): Promise<string | undefined> {
   const repo = cfg.repos.find((r) => r.name === repoName);
   if (!(repo?.mergePolicy?.autoPr || run.ciPending) || !repo || run.status !== "done" || run.check?.ok === false) return undefined;
   try {
-    const pr = await verbs.openWorkerPr(repo, branch, run.key, { outcome: run.structured, response: run.result });
-    if (!pr) return undefined;
+    let skipped: string | undefined;
+    const pr = await verbs.openWorkerPr(repo, branch, run.key, { outcome: run.structured, response: run.result }, (why) => { skipped = why; });
+    if (!pr) return skipped ? `Orca opened no PR: ${skipped}.` : undefined;
     void mergeQueue.tick(cfg).catch(() => {}); // a branch already marked merge-when-green is picked up now
     // So a task linked to this workstream shows the PR even once the workstream later archives.
     // One PR per task: a second PR gets its own task (tasks.placePr), and the report says so.
