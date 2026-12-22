@@ -7,10 +7,10 @@
 // A linked agent with a board row is drawn with the Agents rows' own parts (AgentParts.tsx): its live
 // state, its PR's state, merge mark, CI and preview link, and its last report.
 // A row stays short (Finn: it was cluttered): the title, ONE status (`taskStatus`: the shown state, or
-// the live worker's state while it is in progress), the quick actions of its open PRs (the Agents
-// rows' QuickActionButtons: Address PR, Merge, auto-merge) and the ⋯; under it the PRs with their CI,
-// review and merge-queue chips and +/-, and the workers' `orca status` line (plan, waiting on). No
-// report line: Finn found it useless there. Agents, kind, owner and the source message are on the
+// the live worker's state while it is in progress) and the ⋯; under it the PRs with their CI, review
+// and merge-queue chips and +/-, and at its right, under the status, the quick actions of its open PRs
+// (the Agents rows' QuickActionButtons: Address PR, Merge, auto-merge). No other line: no report, no
+// `orca status` line (Finn found them useless there). Agents, kind, owner and the source message are on the
 // task's page. There the Summary is the whole report with a header per section, the Request starts
 // folded, the Screenshots are every agent's, each PR row has its own ⋯ (TaskActions.tsx `PrActions`),
 // and each PR's diff is its own section, the agent page's Files changed view (FilesChanged.tsx).
@@ -37,7 +37,7 @@ import { openAgentChat } from "@/lib/orchestratorOpen";
 import { notifyLocal } from "@/lib/notificationStore";
 import { navigate, useSearch } from "@/lib/route";
 import { cn } from "@/lib/utils";
-import { Empty, OrchStatusNote, RepoBadge, RowSkeleton, StatusDot, VCard, type DotTone } from "@/components/console";
+import { Empty, RepoBadge, RowSkeleton, StatusDot, VCard, type DotTone } from "@/components/console";
 import { AgentPill } from "@/components/AgentPill";
 import { Markdown } from "@/components/Markdown";
 import { ScreenshotsCard } from "@/components/Screenshots";
@@ -160,7 +160,6 @@ function TaskRow({ t }: { t: TaskView }) {
     if (!e.currentTarget.contains(el) || (el !== e.currentTarget && el.closest(INTERACTIVE))) return;
     open();
   };
-  const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [row] : []; });
   const prs = taskPrs(t, rows);
   // The quick actions of each open PR the board has a row for, as on the Agents rows (they only peek
   // at the review cache: never one fetch per row).
@@ -168,8 +167,6 @@ function TaskRow({ t }: { t: TaskView }) {
     const row = rows.find((r) => r.repo === p.repo && r.prNumber === p.number && r.lane !== "DONE");
     return row ? [row] : [];
   });
-  // The workers' `orca status` lines (plan, waiting on), each once.
-  const notes = live.filter((r) => r.orchStatus?.plan || r.orchStatus?.waitingOn);
   // The quick actions of the task's workstreams and PRs (TaskActions.tsx): the ⋯, a right-click, or a long-press on touch.
   const menu = useTaskMenu(taskActionTargets(t, rows).length > 0);
   return (
@@ -185,17 +182,23 @@ function TaskRow({ t }: { t: TaskView }) {
           <span className="text-muted-foreground text-xs max-md:hidden">updated {ago(t.updatedAt)}</span>
           <TaskStatus t={t} />
           <span className="flex items-center gap-0.5" data-slot="task-row-actions">
-            {quick.map((row) => <QuickActionButtons key={`${row.repo}#${row.prNumber}`} row={row} peek />)}
             <TaskActions t={t} at={menu.at} onClose={menu.close} button />
           </span>
         </span>
       </div>
+      {/* Only the title line and the PR line (Finn): the quick actions sit at the right of the PR line, under the status and the ⋯. */}
       {prs.length > 0 && (
-        <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" data-slot="task-prs">
-          {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="text-muted-foreground flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" data-slot="task-prs">
+            {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
+          </div>
+          {quick.length > 0 && (
+            <span className="ml-auto flex shrink-0 items-center gap-0.5" data-slot="task-row-quick">
+              {quick.map((row) => <QuickActionButtons key={`${row.repo}#${row.prNumber}`} row={row} peek />)}
+            </span>
+          )}
         </div>
       )}
-      {notes.map((row) => <OrchStatusNote key={`${row.repo}::${row.branch}`} status={row.orchStatus} />)}
     </div>
   );
 }
