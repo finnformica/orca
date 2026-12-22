@@ -121,7 +121,7 @@ function CloseTaskDialog({ t, onClose }: { t: TaskView; onClose: () => void }) {
         </DialogHeader>
         <ul className="list-disc space-y-1 pl-5 text-[13px]" data-slot="task-close-plan">
           {plan.prs.map((p) => <li key={`${p.repo}#${p.number}`} data-slot="task-close-pr">Orca closes PR <span className="font-medium">{p.repo}#{p.number}</span>{p.title ? ` “${p.title}”` : ""} on GitHub, with a comment.</li>)}
-          {plan.cards.length > 0 && <li>Orca archives {plan.cards.length === 1 ? "1 agent card" : `${plan.cards.length} agent cards`}: their agents stop and their worktrees go.</li>}
+          {plan.cards.length > 0 && <li>{plan.cards.length === 1 ? "Orca archives 1 agent card: its agent stops and its worktree goes." : `Orca archives ${plan.cards.length} agent cards: their agents stop and their worktrees go.`}</li>}
           {plan.prs.length === 0 && plan.cards.length === 0 && <li>No PR or agent card changes.</li>}
         </ul>
         {error && <p className="text-destructive text-[13px]" data-slot="task-close-error">{error}</p>}
