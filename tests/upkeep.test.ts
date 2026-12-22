@@ -79,12 +79,50 @@ describe("upkeepDecision (pure)", () => {
   test("UK5: across heads — a fix that goes red on every push stops after the streak; only a settled, green look resets it", () => {
     expect(upkeepDecision(input({ pr: pr({ ciStatus: "failing", head: "h9" }), last: rec({ streak: UPKEEP_MAX_STREAK }) }), NOW))
       .toMatchObject({ action: "give_up", why: `CI after ${UPKEEP_MAX_STREAK} automatic addresses in a row` });
-    expect(upkeepDecision(input({ last: rec() }), NOW)).toEqual({ action: "healthy" });
+    // Green on the same head: the streak ends, the record (and so the per-head count) stays.
+    expect(upkeepDecision(input({ last: rec() }), NOW)).toEqual({ action: "healthy", record: rec({ streak: 0, reasons: [] }) });
+    expect(upkeepDecision(input({ pr: pr({ head: "h2" }), last: rec() }), NOW)).toEqual({ action: "healthy", record: null }); // a new head clears it
+    expect(upkeepDecision(input({ last: rec({ streak: 0, reasons: [] }) }), NOW)).toEqual({ action: "healthy" }); // nothing to write
     // CI still running (or not reported yet after a CI fix), or mergeability unknown: not healthy yet.
     expect(upkeepDecision(input({ pr: pr({ ciStatus: "pending" }), last: rec() }), NOW)).toMatchObject({ action: "skip" });
     expect(upkeepDecision(input({ pr: pr({ ciStatus: "none" }), last: rec() }), NOW)).toMatchObject({ action: "skip" });
     expect(upkeepDecision(input({ pr: pr({ mergeable: "UNKNOWN" }), last: rec() }), NOW)).toMatchObject({ action: "skip" });
     expect(upkeepDecision(input({ pr: pr({ ciStatus: "none" }) }), NOW)).toEqual({ action: "healthy" }); // a repo with no CI
+  });
+
+  test("UK13: CI counts only when a REQUIRED check fails; with no known required set, any failed check counts", () => {
+    const required = ["Required CI"];
+    const advisoryRed = pr({ ciStatus: "failing", failingChecks: ["Deploy Preview"] });
+    // PR 7151: only "Deploy Preview" (not required) is red, "Required CI" is green: no address, and not healthy either.
+    expect(upkeepReasons(advisoryRed, 0, required)).toEqual([]);
+    expect(upkeepDecision(input({ pr: advisoryRed, requiredChecks: required }), NOW)).toEqual({ action: "skip", why: "only checks that are not required fail" });
+    expect(upkeepDecision(input({ pr: pr({ ciStatus: "failing", failingChecks: ["Deploy Preview", "Required CI"] }), requiredChecks: required }), NOW))
+      .toMatchObject({ action: "address", reasons: ["ci"] });
+    // The required set cannot be read (empty), or the failing names are unknown: today's behaviour.
+    expect(upkeepDecision(input({ pr: advisoryRed, requiredChecks: [] }), NOW)).toMatchObject({ action: "address", reasons: ["ci"] });
+    expect(upkeepDecision(input({ pr: advisoryRed }), NOW)).toMatchObject({ action: "address", reasons: ["ci"] });
+    expect(upkeepDecision(input({ pr: pr({ ciStatus: "failing" }), requiredChecks: required }), NOW)).toMatchObject({ action: "address", reasons: ["ci"] });
+  });
+
+  test("UK14: one head gets at most two automatic addresses in total — healthy and pending looks in between do not reset the count", () => {
+    const step = (over: Partial<UpkeepInput>, last?: UpkeepRecord) => upkeepDecision(input({ ...over, last }), NOW);
+    const recordOf = (d: ReturnType<typeof upkeepDecision>, last?: UpkeepRecord) => ("record" in d && d.record !== undefined ? d.record ?? undefined : last);
+    // A check that flaps on one commit: red, pending, green, red again.
+    const first = step({ pr: pr({ ciStatus: "failing" }) });
+    expect(first).toMatchObject({ action: "address", reasons: ["ci"] });
+    let last = recordOf(first);
+    expect(step({ pr: pr({ ciStatus: "pending" }) }, last)).toMatchObject({ action: "skip" });
+    const green = step({}, last);
+    expect(green).toMatchObject({ action: "healthy", record: { sha: "h1", tried: ["ci"], attempts: 1, streak: 0 } });
+    last = recordOf(green, last);
+    expect(step({ pr: pr({ ciStatus: "failing" }) }, last)).toMatchObject({ action: "give_up", why: "CI still there after an automatic address on this commit" });
+    // Two different reasons on one head, a green look between them: the second is the last one.
+    const second = step({ pr: pr({ mergeable: "CONFLICTING" }) }, last);
+    expect(second).toMatchObject({ action: "address", reasons: ["conflicts"], record: { attempts: 2, streak: 1 } });
+    last = recordOf(second, last);
+    last = recordOf(step({}, last), last);
+    expect(last).toMatchObject({ tried: ["ci", "conflicts"], attempts: 2, streak: 0 });
+    expect(step({ unresolved: 1 }, last)).toMatchObject({ action: "give_up", why: "review still there after 2 automatic addresses on this commit" });
   });
 
   test("UK6: the concurrency cap holds a new address, but never a give-up", () => {
@@ -187,7 +225,7 @@ describe("upkeep tick (end-to-end)", () => {
 
     // A push (new head) that goes green clears the record.
     await openPr({ ci: "SUCCESS", sha: "sha2" });
-    expect((await upkeep.tick(cfg()))[0]?.decision).toEqual({ action: "healthy" });
+    expect((await upkeep.tick(cfg()))[0]?.decision).toEqual({ action: "healthy", record: null });
     expect(await record()).toBeUndefined();
   });
 
@@ -221,7 +259,19 @@ describe("upkeep tick (end-to-end)", () => {
     await idle();
     expect((await db.enrichment("r")).feat?.handedReviewThreadIds).toEqual(["T1"]);
     // Still unresolved, but handed: CI green and clean, so the PR is healthy — no second run.
-    expect((await upkeep.tick(cfg()))[0]?.decision).toEqual({ action: "healthy" });
+    expect((await upkeep.tick(cfg()))[0]?.decision).toMatchObject({ action: "healthy" });
+    expect(await launches()).toBe(1);
+  });
+
+  test("UK15: a green look on the same head keeps the stored count — the check goes red again and upkeep gives up, no second run", async () => {
+    await openPr();
+    expect((await upkeep.tick(cfg()))[0]?.decision).toMatchObject({ action: "address", reasons: ["ci"] });
+    await idle();
+    await openPr({ ci: "SUCCESS" }); // the same head, the check re-run green
+    expect((await upkeep.tick(cfg()))[0]?.decision).toMatchObject({ action: "healthy" });
+    expect(await record()).toMatchObject({ sha: "sha1", tried: ["ci"], attempts: 1, streak: 0 });
+    await openPr(); // and red again on the same head
+    expect((await upkeep.tick(cfg()))[0]?.decision).toMatchObject({ action: "give_up" });
     expect(await launches()).toBe(1);
   });
 });
