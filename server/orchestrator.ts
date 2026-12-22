@@ -445,7 +445,7 @@ async function autoPr(cfg: OrcaConfig, repoName: string, branch: string, run: ag
   const repo = cfg.repos.find((r) => r.name === repoName);
   if (!(repo?.mergePolicy?.autoPr || run.ciPending) || !repo || run.status !== "done" || run.check?.ok === false) return undefined;
   try {
-    let skipped: string | undefined;
+    let skipped = undefined as string | undefined; // set in the callback
     const pr = await verbs.openWorkerPr(repo, branch, run.key, { outcome: run.structured, response: run.result }, (why) => { skipped = why; });
     if (!pr) return skipped ? `Orca opened no PR: ${skipped}.` : undefined;
     void mergeQueue.tick(cfg).catch(() => {}); // a branch already marked merge-when-green is picked up now

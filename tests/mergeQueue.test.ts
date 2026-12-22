@@ -251,7 +251,7 @@ test("M5d: auto-PR opens no PR when another PR carries the work, and says why", 
   const posts = async () => (await ghArgs()).split("\n").filter((l) => l.startsWith("POST /repos/acme/app/pulls "));
   const open = (number: number, branch: string, sha: string) => ({ number, title: `PR ${number}`, headRefName: branch, headRefOid: sha, baseRefName: "main", url: `u${number}`, state: "OPEN", isDraft: false, mergeable: "MERGEABLE", reviewDecision: "", statusCheckRollup: [], comments: [], author: { login: "someone" }, reviews: [], labels: [] });
   const attempt = async () => {
-    let why: string | undefined;
+    let why = undefined as string | undefined; // set in the callback
     expect(await verbs.openWorkerPr(r, "takeover", wt, { response: "done" }, (w) => { why = w; })).toBeUndefined();
     return why;
   };
