@@ -111,12 +111,13 @@ describe("closing against Postgres", () => {
     await tasks.link(id, { prs: ["r#7", "r#8"], force: true, by: "user" });
     const { io, calls } = fakeIo();
     const r = await closeTask(cfg, id, { closePrs: true }, io);
+    // The explicit links first, then the branch's PR; a closed PR is left alone; then the card.
     expect(calls).toEqual([
-      'close r#5: Closed by Orca: the task t1 "Add cache" was closed.',
       'close r#7: Closed by Orca: the task t1 "Add cache" was closed.',
+      'close r#5: Closed by Orca: the task t1 "Add cache" was closed.',
       "archive r/feat-a",
-    ].sort((a, b) => (a.startsWith("archive") ? 1 : b.startsWith("archive") ? -1 : 0)));
-    expect(r.closedPrs.sort()).toEqual(["r#5", "r#7"]);
+    ]);
+    expect(r.closedPrs).toEqual(["r#7", "r#5"]);
     expect([r.task.status, r.task.closed, r.task.shown, r.task.text]).toEqual(["done", true, "closed without delivery", ""]);
     // Reopen clears the mark.
     const back = await tasks.update(id, { status: "in_progress" });
