@@ -1324,7 +1324,11 @@ branch's PRs. Store `server/tasks.ts`, rules `shared/tasks.ts`, verb `server/tas
 task with an open PR is "awaiting delivery". `orca task done` needs a delivery record (a PR, a
 `--report` or `--no-pr`). `orca spawn` with no `--task` makes a task; `spawn` / `send --task <id>`
 link the worker. A task's PRs include the PRs of its live agents' branches (open, or settled after
-the task was made). `task list|show` read (ask); other subcommands need work.
+the task was made). `task list|show` read (ask); other subcommands need work. **One PR per task**
+(rules in code, no migration; task-first.md §3): a second PR on a worker's branch (autoPr, prSync,
+the startup sweep: `tasks.placePr`) gets a NEW task (PR title; kind, source, owner of the first; text
+links back); `orca task link --pr` refuses a second PR unless `--force`; old multi-PR tasks still show
+all. A second live agent on a task links, and the verb answer adds a note.
 **The Tasks page is the home page** (`/`, `views/Tasks.tsx`, rules pure in `lib/taskView.ts`; the
 Overview moved to `/overview`, `G O`; Tasks is `G T`). One short row per task (Finn found it cluttered):
 the title, ONE status (`taskStatus`: the shown state, or the live worker's state while in progress), the
