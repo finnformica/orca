@@ -19,12 +19,14 @@ import * as forward from "./forward";
 import * as notify from "./notify";
 import { existsSync } from "fs";
 import * as prShots from "./prShots";
+import * as tasks from "./tasks";
 import { featuresOf, modelFor, providerAllowed, runLimits, type OrcaConfig, type RepoConfig } from "./config";
 import { addressNeedsAgent, addressPrPrompt, chatPrompt, cleanupDecision, continuation, followUpPrompt, launchPrompt, mergeSettled, mergedPrIsHistory, slugifyBranch, titleFromPrompt, withAttachments, workerPrBody, type MechanicalMerge, type SweepReport } from "../web/src/workstream";
 import { providerOfModel } from "../shared/models";
 import { GITHUB_CHECK, isAgentProvider, type AgentOutcome, type AgentProvider, type TurnOrigin } from "../shared/agent";
 import type { Side } from "../shared/rooms";
 import { duplicatePrBlock } from "../shared/prState";
+import { taskRef } from "../shared/tasks";
 
 /** The --model for a run: the card's pinned model, else the config's default — a Claude id, so it
  *  applies to Claude only (an unpinned Codex/Cursor run takes that CLI's own default). */
@@ -410,22 +412,42 @@ export async function followMovedBranch(repo: RepoConfig, branch: string, worktr
  *  unless the worker moved to a new one (2026-12-16: a fix on a new branch from origin/main, and
  *  Orca opened PRs from the old, merged branch). Nothing when the repo has no remote, the head is the
  *  base or already has an open PR, or it has no commit a PR would carry (`git.newCommits`: none past
- *  base by id or patch id, none at or under its last merged PR's head — `duplicatePrBlock`). */
-export async function openWorkerPr(repo: RepoConfig, branch: string, worktreePath: string, result: { outcome?: AgentOutcome; response?: string }): Promise<{ number: number; url: string; head: string } | undefined> {
+ *  base by id or patch id, none at or under its last merged PR's head — `duplicatePrBlock`).
+ *  Also nothing, with the reason to `skipped` for the worker report, when another PR already carries
+ *  the work (2026-12-22: a takeover pushed to PR 1816's branch and autoPr opened 1885, then 1886):
+ *  the workstream's task has an open PR, an open PR contains the head commit, or a PR from the head
+ *  was closed without merge (never reopen what the user or chief closed). */
+export async function openWorkerPr(repo: RepoConfig, branch: string, worktreePath: string, result: { outcome?: AgentOutcome; response?: string }, skipped?: (reason: string) => void): Promise<{ number: number; url: string; head: string } | undefined> {
   if (!(await git.hasRemote(repo.repoPath))) return undefined;
   const head = (await git.currentBranch(worktreePath)) ?? branch; // a detached HEAD: the workstream's own branch
   if (head === repo.baseBranch) return undefined;
-  if ((await prSync.openPrs(repo)).some((p) => p.branch === head)) return undefined; // the database's PR state; a stale miss makes GitHub refuse the create
+  const open = await prSync.openPrs(repo);
+  if (open.some((p) => p.branch === head)) return undefined; // the database's PR state; a stale miss makes GitHub refuse the create
   const base = await git.resolveBase(repo.repoPath, repo.baseBranch);
   const ref = `refs/heads/${head}`;
   let commits = await git.newCommits(worktreePath, base, ref);
   if (!commits.length) return undefined;
+  const skip = (reason: string) => { console.log(`orca: no PR opened for ${repo.name}/${head}: ${reason}`); skipped?.(reason); return undefined; };
+  // One PR per task: the task already has its open PR (a takeover's PR on another branch).
+  const held = await tasks.openTaskPr(repo.name, branch);
+  if (held) return skip(`${taskRef(held.task)} already has open PR ${held.repo === repo.name ? "" : held.repo}#${held.number} (one PR per task)`);
+  // The work is in an open PR already: its head is this tip, or the tip is in its branch.
+  const tip = await git.headSha(worktreePath, ref);
+  const others = open.filter((p) => p.branch !== head);
+  let carrier = others.find((p) => p.head === tip);
+  if (!carrier && others.length) {
+    const containing = new Set(await git.remoteBranchesContaining(worktreePath, tip));
+    carrier = others.find((p) => containing.has(p.branch));
+  }
+  if (carrier) return skip(`open PR #${carrier.number} (${carrier.branch}) already contains ${head}'s head commit ${tip.slice(0, 7)}`);
   // A branch whose last PR merged: only the commits since its merged head are new work.
   const last = await gh.latestPrForBranch(worktreePath, head);
+  // Never reopen work the user or chief closed: a new PR from the branch is the same PR again.
+  if (last?.state === "CLOSED") return skip(`PR #${last.number} from ${head} was closed without merge`);
   if (last?.state === "MERGED" && last.head) commits = await git.newCommits(worktreePath, base, ref, last.head);
   if (!commits.length) { console.log(`orca: no PR opened for ${repo.name}/${head}: no commit since PR #${last!.number} merged`); return undefined; }
   // A squash merge leaves the branch ahead of base: with no commit since the merge, a new PR is a duplicate.
-  const block = duplicatePrBlock(last, await git.headSha(worktreePath, ref));
+  const block = duplicatePrBlock(last, tip);
   if (block) { console.log(`orca: no PR opened for ${repo.name}/${head}: ${block}`); return undefined; }
   const e = (await db.enrichment(repo.name))[head] ?? {};
   const title = (typeof e.title === "string" && e.title.trim()) || commits[0]!.subject.trim() || head;

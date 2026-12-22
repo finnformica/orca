@@ -327,6 +327,24 @@ export async function linkPrToTasks(repo: string, branch: string, number: number
   }));
 }
 
+/** An open PR that a task of the branch's live workstream already has (one PR per task): a linked
+ *  PR, or the open PR of another live agent's branch. autoPr opens no second PR then. */
+export async function openTaskPr(repo: string, branch: string): Promise<{ task: number; repo: string; number: number } | undefined> {
+  return db.withRetry(async (sql) => {
+    const taskRows = await sql`
+      SELECT DISTINCT t.* FROM task t JOIN task_agent ta ON ta.task_id = t.id JOIN workstream w ON w.id = ta.workstream_id
+      WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch} AND w.archived_at IS NULL ORDER BY t.id` as Row[];
+    if (!taskRows.length) return undefined;
+    const ts = taskRows.map(toTask);
+    const rows = await prRows(sql, ts.map((t) => t.id));
+    for (const t of ts) {
+      const pr = prsOf(t, rows).find((p) => p.state?.toUpperCase() === "OPEN");
+      if (pr) return { task: t.id, repo: pr.repo, number: pr.number };
+    }
+    return undefined;
+  });
+}
+
 /** Catch up every task-linked workstream whose branch has a PR with no `agent_pr` / `task_pr` link
  *  yet: a task linked (or a workstream archived) before `linkPrToTasks` existed. Run once at
  *  startup (primary.whenUp), so an old task shows the right state without a manual `orca task
