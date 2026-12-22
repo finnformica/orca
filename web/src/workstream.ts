@@ -1801,7 +1801,11 @@ export const UPKEEP_MAX_STREAK = 4;
 export const UPKEEP_DEFAULT_CONCURRENCY = 2;
 
 export type UpkeepInput = {
-  pr: { state: string; isDraft?: boolean; mergeable: string; ciStatus: string; head?: string };
+  /** `failingChecks`: the names of the failing checks on the head, as the PR summary lists them. */
+  pr: { state: string; isDraft?: boolean; mergeable: string; ciStatus: string; head?: string; failingChecks?: string[] };
+  /** The check names that gate merge on the PR's base (rulesets and branch protection). Empty or
+   *  absent: the set is not known, and every failing check counts (`ciStatus` alone decides). */
+  requiredChecks?: string[];
   orchestrated: boolean;
   /** The repo's `autoUpkeep: false`, or the branch's own `upkeepOff`. */
   optedOut: boolean;
@@ -1817,18 +1821,29 @@ export type UpkeepInput = {
 export type UpkeepDecision =
   | { action: "address"; reasons: UpkeepReason[]; record: UpkeepRecord }
   | { action: "give_up"; reasons: UpkeepReason[]; why: string; record: UpkeepRecord }
-  | { action: "healthy" } // nothing to do: the caller clears a stale record
+  // Nothing to do. `record`: null = clear the record (a new head), a record = write it (the same
+  // head: the streak ends, the per-head count stays), absent = no write.
+  | { action: "healthy"; record?: UpkeepRecord | null }
   | { action: "skip"; why: string };
 
 /** Waiting on the user (rather than on CI or a teammate): the orchestrator's status says so. */
 export const waitingOnUser = (waitingOn: string | undefined): boolean =>
   Boolean(waitingOn && /\b(user|finn|you|human|me|input|answer|decision)\b/i.test(waitingOn));
 
+/** Red CI for upkeep: a REQUIRED check failed on the head. An advisory check (a preview deploy, a
+ *  bot) does not count. When the required set or the failing names are unknown, `ciStatus` decides,
+ *  as before. Pure. */
+export function upkeepCiFailing(pr: UpkeepInput["pr"], requiredChecks: string[] = []): boolean {
+  if (pr.ciStatus !== "failing") return false;
+  if (!requiredChecks.length || !pr.failingChecks?.length) return true;
+  return pr.failingChecks.some((c) => requiredChecks.includes(c));
+}
+
 /** Which upkeep triggers a PR has right now. Pure. */
-export function upkeepReasons(pr: UpkeepInput["pr"], unresolved: number | undefined): UpkeepReason[] {
+export function upkeepReasons(pr: UpkeepInput["pr"], unresolved: number | undefined, requiredChecks?: string[]): UpkeepReason[] {
   const out: UpkeepReason[] = [];
   if (pr.mergeable === "CONFLICTING") out.push("conflicts");
-  if (pr.ciStatus === "failing") out.push("ci");
+  if (upkeepCiFailing(pr, requiredChecks)) out.push("ci");
   if ((unresolved ?? 0) > 0) out.push("review");
   return out;
 }
@@ -1848,12 +1863,20 @@ export function upkeepDecision(input: UpkeepInput, now: number): UpkeepDecision 
   if (last?.gaveUp && last.sha === pr.head) return { action: "skip", why: `gave up on this head: ${last.gaveUp}` };
   if (input.activity.running) return { action: "skip", why: "agent running" };
   if (input.activity.queued > 0) return { action: "skip", why: "messages queued for the agent" };
-  const reasons = upkeepReasons(pr, input.unresolved);
+  const reasons = upkeepReasons(pr, input.unresolved, input.requiredChecks);
   if (!reasons.length) {
     // Healthy only once settled: CI still running on a fresh push (or not yet reported, after a CI
-    // fix) is not, or a fix that goes red on every push would reset the streak and loop.
+    // fix) is not, or a fix that goes red on every push would reset the streak and loop. Only
+    // advisory checks failing is not settled either: the rollup can hide a pending required check.
     const ciSettled = pr.ciStatus === "passing" || (pr.ciStatus === "none" && !last?.tried.includes("ci"));
-    return ciSettled && pr.mergeable === "MERGEABLE" ? { action: "healthy" } : { action: "skip", why: "waiting for CI / mergeability to settle" };
+    if (!ciSettled || pr.mergeable !== "MERGEABLE") {
+      return { action: "skip", why: pr.ciStatus === "failing" ? "only checks that are not required fail" : "waiting for CI / mergeability to settle" };
+    }
+    // A healthy look ends the streak. On the same head it keeps the per-head record: a check that
+    // flaps red and green on one commit must not start the count again (the per-head cap).
+    if (!last) return { action: "healthy" };
+    if (last.sha !== pr.head) return { action: "healthy", record: null };
+    return last.streak || last.reasons?.length ? { action: "healthy", record: { ...last, streak: 0, reasons: [] } } : { action: "healthy" };
   }
   const sameHead = last?.sha === pr.head;
   const fresh = sameHead ? reasons.filter((r) => !last!.tried.includes(r)) : reasons;

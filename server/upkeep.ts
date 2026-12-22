@@ -3,14 +3,16 @@
 // orchestrated workstream whose worktree is on THIS instance is looked at, and the existing Address PR
 // verb (`verbs.addressPr`, the same one `orca address` and the button use) is launched when it
 // conflicts with its base, a required check failed on its head, or it has actionable review threads
-// no agent has been handed yet.
+// no agent has been handed yet. A failed check that is not required (a preview deploy, a bot) is not
+// a trigger; when the required set cannot be read, any failed check is one (`requiredChecks`).
 //
 // The decision is pure (workstream.ts `upkeepDecision`); this is its IO. The last attempt is the
 // branch's enrichment (`upkeep`), written BEFORE the launch, so a restart never re-fires one: one
 // automatic address per (head, reason), at most two per head, four in a row across heads, then it
-// gives up and tells the user. Never while the agent runs or has messages queued, never for a
-// workstream the orchestrator marked waiting on the user, never for a repo with `autoUpkeep: false`
-// (or a branch with `upkeepOff`), and at most `autoUpkeepConcurrency` (2) of its runs at once here —
+// gives up and tells the user. A healthy look ends the streak but keeps the count of its head: a
+// check that flaps on one commit must not open the per-head cap again. Never while the agent runs or
+// has messages queued, never for a workstream the orchestrator marked waiting on the user, never for
+// a repo with `autoUpkeep: false` (or a branch with `upkeepOff`), and at most `autoUpkeepConcurrency` (2) of its runs at once here —
 // each is a full agent run, and the box's memory is shared.
 import * as agent from "./agent";
 import * as db from "./db";
@@ -18,6 +20,7 @@ import * as primary from "./primary";
 import * as gh from "./gh";
 import * as prSync from "./prSync";
 import * as git from "./git";
+import * as github from "./github";
 import * as notify from "./notify";
 import type { OrcaConfig, RepoConfig } from "./config";
 import { addressPr, repoHere } from "./verbs";
@@ -34,6 +37,28 @@ const recordOf = (e: db.Fields | undefined): UpkeepRecord | undefined => {
   const r = e?.[RECORD] as UpkeepRecord | undefined;
   return r && typeof r === "object" && typeof r.sha === "string" ? r : undefined;
 };
+
+const REQUIRED_TTL_MS = 5 * 60_000;
+const requiredCache = new Map<string, { at: number; checks: string[] }>();
+/** The check names that gate merge on `base`: the rulesets (`gh.requiredChecks`) plus classic branch
+ *  protection, which the rules endpoint does not return. Empty = not known: every failed check counts.
+ *  Read only for a red PR, once per base in five minutes. */
+async function requiredChecks(repo: RepoConfig, base: string | undefined): Promise<string[]> {
+  if (!base) return [];
+  const key = `${repo.repoPath}::${base}`;
+  const hit = requiredCache.get(key);
+  if (hit && Date.now() - hit.at < REQUIRED_TTL_MS) return hit.checks;
+  const out = new Set(await gh.requiredChecks(repo.repoPath, base).catch(() => new Set<string>()));
+  try {
+    const b = await (await github.forRepo(repo.repoPath, "upkeepRequired")).rest<{ protection?: { required_status_checks?: { contexts?: string[]; checks?: Array<{ context?: string }> } } }>(`{repo}/branches/${encodeURIComponent(base)}`);
+    const rsc = b?.protection?.required_status_checks;
+    for (const c of rsc?.contexts ?? []) if (c) out.add(c);
+    for (const c of rsc?.checks ?? []) if (c?.context) out.add(c.context);
+  } catch { /* no access or no protection: the rulesets alone */ }
+  const checks = [...out];
+  requiredCache.set(key, { at: Date.now(), checks });
+  return checks;
+}
 
 type Candidate = {
   repo: RepoConfig; pr: gh.PrSummary; e: db.Fields; worktreePath: string;
@@ -87,7 +112,7 @@ async function look(cfg: OrcaConfig, c: Candidate, active: number, cap: number, 
   const last = recordOf(e);
   const waitingOn = (e.orchStatus as OrchStatus | undefined)?.waitingOn;
   const base = {
-    pr: { state: pr.state, isDraft: pr.isDraft, mergeable: pr.mergeable, ciStatus: pr.ciStatus, head: pr.head },
+    pr: { state: pr.state, isDraft: pr.isDraft, mergeable: pr.mergeable, ciStatus: pr.ciStatus, head: pr.head, failingChecks: pr.failingChecks },
     orchestrated: Boolean(e.orchestrated), optedOut: e.upkeepOff === true, waitingOn,
     activity: c.activity, last, active, cap,
   };
@@ -96,12 +121,14 @@ async function look(cfg: OrcaConfig, c: Candidate, active: number, cap: number, 
   const unresolved = guarded ? undefined : await gh.reviewSignal(repo.repoPath, pr.number)
     .then((s) => unhandedActionable(s, (e.handedReviewThreadIds as string[] | undefined) ?? []))
     .catch(() => undefined);
-  const decision = upkeepDecision({ ...base, unresolved }, now);
+  const required = guarded || pr.ciStatus !== "failing" ? undefined : await requiredChecks(repo, pr.base);
+  const decision = upkeepDecision({ ...base, unresolved, requiredChecks: required }, now);
   const title = (typeof e.title === "string" && e.title) || pr.title;
   switch (decision.action) {
     case "skip": return decision;
     case "healthy":
-      if (last) await db.patchEnrichment(repo.name, pr.branch, { [RECORD]: null }); // a clean look ends the streak
+      // A clean look ends the streak: a new head clears the record, the same head keeps its count.
+      if (decision.record !== undefined) await db.patchEnrichment(repo.name, pr.branch, { [RECORD]: decision.record });
       return decision;
     case "give_up":
       await db.patchEnrichment(repo.name, pr.branch, { [RECORD]: decision.record });
