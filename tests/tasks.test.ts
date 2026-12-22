@@ -14,7 +14,7 @@ import type { OrcaConfig } from "../server/config";
 import { grantRefusal, type Grant } from "../shared/integrations";
 import { AGENT_VERBS } from "../shared/agents";
 import {
-  branchPrCounts, doneRefusal, parseAgentRef, parsePrRef, parseTaskId, parseTaskStatus, taskIds, taskProblems, taskShownState,
+  branchPrCounts, doneRefusal, linkPrRefusal, parseAgentRef, parsePrRef, parseTaskId, parseTaskStatus, secondAgentNote, splitTaskText, taskIds, taskPrHolder, taskProblems, taskShownState,
 } from "../shared/tasks";
 import { ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO } from "../web/src/workstream";
 import { parseAgentOutcome } from "../shared/agent";
@@ -74,6 +74,19 @@ describe("pure rules", () => {
     expect(branchPrCounts({ state: "OPEN" }, 100)).toBe(true);
     expect(branchPrCounts({ state: "MERGED", mergedAt: 50 }, 100)).toBe(false);
     expect(branchPrCounts({ state: "MERGED", mergedAt: 150 }, 100)).toBe(true);
+  });
+
+  test("one PR per task: an open or merged PR holds the task; a closed or unsynced one does not", () => {
+    const pr = { repo: "r", number: 12 };
+    expect(taskPrHolder([{ repo: "r", number: 11, state: "MERGED" }], pr)).toEqual({ repo: "r", number: 11, state: "MERGED" });
+    expect(taskPrHolder([{ repo: "r", number: 11, state: "OPEN" }], pr)?.number).toBe(11);
+    expect(taskPrHolder([{ repo: "r", number: 11, state: "CLOSED" }, { repo: "r", number: 13 }], pr)).toBeUndefined();
+    expect(taskPrHolder([{ repo: "r", number: 12, state: "OPEN" }], pr)).toBeUndefined(); // the same PR
+    expect(linkPrRefusal(3, { repo: "r", number: 11, state: "MERGED" }, pr)).toBe(
+      'refused: t3 already has PR r#11 (merged). One PR per task: make a new task for r#12 (orca task add --title "…", then orca task link <new id> --pr r#12), or give --force to link it to t3 anyway');
+    expect(splitTaskText({ id: 3, title: "Add cache" }, pr)).toBe('Split from t3 "Add cache": one PR per task, so r#12 has its own task.');
+    expect(secondAgentNote(3, [])).toBe("");
+    expect(secondAgentNote(3, ["r/feat-x"])).toBe(" Note: t3 now has 2 agents (also r/feat-x); the aim is one agent per task.");
   });
 
   test("task list and show read under ask; every other task verb needs work; task is a known verb", () => {
@@ -325,5 +338,93 @@ describe("store, backfill, verbs and routes", () => {
 
     const all = (await tasks.list({ all: true })).map((t) => t.id);
     expect(all).toEqual(expect.arrayContaining([merged.id, awaiting.id]));
+  });
+
+  test("T7: orca task link --pr refuses a second PR and names the new-task path; --force links it", async () => {
+    await tool(["add"], { title: "Add cache", repo: "r" });
+    await db.upsertPrStates([pr(11, "feat-a", "MERGED", { mergedAt: Date.now() }), pr(12, "feat-b", "OPEN"), pr(13, "feat-c", "CLOSED")]);
+    // Two new PRs at once: refused, even on a task with none.
+    await expect(tool(["link", "t1"], { pr: ["r#11", "r#12"] })).rejects.toThrow("refused: one PR per task, and r#11, r#12 are 2 PRs");
+    expect(await tool(["link", "t1"], { pr: "r#11" })).toContain("1 PR.");
+    // Linking the same PR again is not a second PR.
+    expect(await tool(["link", "t1"], { pr: "r#11" })).toContain("1 PR.");
+    await expect(tool(["link", "t1"], { pr: "r#12" })).rejects.toThrow("refused: t1 already has PR r#11 (merged). One PR per task: make a new task for r#12 (orca task add");
+    expect((await tasks.get(1))!.prs.map((p) => p.number)).toEqual([11]);
+    // --force is the takeover; as a switch before the id it still finds the id.
+    expect(await tool(["link"], { pr: "r#12", force: "t1" })).toContain("2 PRs.");
+    // The API refuses too (400), and takes force.
+    const call = async (body: Record<string, unknown>) => {
+      const url = new URL("http://x/api/tasks/2/link");
+      const res = await handleTasks(new Request(url, { method: "POST" }), url, body);
+      return { status: res!.status, body: await res!.json() as Record<string, any> };
+    };
+    await tool(["add"], { title: "Fix login", repo: "r" });
+    await tool(["link", "t2"], { pr: "r#12" });
+    // A closed PR does not hold the task: a replacement PR links.
+    await tool(["add"], { title: "Fix flake", repo: "r" });
+    await tool(["link", "t3"], { pr: "r#13" });
+    expect(await tool(["link", "t3"], { pr: "r#11" })).toContain("2 PRs.");
+    expect((await call({ prs: ["r#11"] })).status).toBe(400);
+    expect((await call({ prs: ["r#11"], force: true })).body.task.prs.map((p: { number: number }) => p.number)).toEqual([12, 11]);
+  });
+
+  test("T8: a second PR on a worker's branch gets its own task, once; old multi-PR tasks still read", async () => {
+    const first = await tasks.create({ title: "Add cache", repo: "r", owner: "chief", kind: "code", source: { messageIds: [41] } });
+    await db.workstreamId("r", "feat-x");
+    await tasks.linkWorkstream([first.id], "r", "feat-x", "agent:chief");
+    await db.upsertPrStates([pr(11, "feat-x", "MERGED", { mergedAt: Date.now() })]);
+    expect(await tasks.linkPrToTasks("r", "feat-x", 11, "orca:autopr")).toEqual({ linked: [first.id] });
+
+    // The branch opens a second PR: Orca makes a new task for it and links the PR there.
+    await db.upsertPrStates([pr(12, "feat-x", "OPEN", { title: "Cache: evict on write" })]);
+    const placed = await tasks.linkPrToTasks("r", "feat-x", 12, "orca:pr-sync");
+    expect(placed.split).toEqual({ id: placed.linked[0]!, from: first.id });
+    const made = (await tasks.get(placed.split!.id))!;
+    expect(made).toMatchObject({ title: "Cache: evict on write", kind: "code", repo: "r", owner: "chief", status: "in_progress", origin: "agent" });
+    expect(made.text).toBe(`Split from t${first.id} "Add cache": one PR per task, so r#12 has its own task.`);
+    expect(made.source?.messageIds).toEqual([41]);
+    expect(made.prs.map((p) => p.number)).toEqual([12]);
+    // The first task keeps only its own PR: the branch join leaves out a PR another task links.
+    expect((await tasks.get(first.id))!.prs.map((p) => p.number)).toEqual([11]);
+
+    // The other path sees the same PR (autoPr after prSync): no second split.
+    expect(await tasks.linkPrToTasks("r", "feat-x", 12, "orca:autopr")).toEqual({ linked: [] });
+    expect((await tasks.list({ all: true })).length).toBe(2);
+
+    // An old multi-PR task (two explicit links from before the rule) still reads both PRs.
+    const old = await tasks.create({ title: "Old work", repo: "r" });
+    await tasks.link(old.id, { prs: ["r#21", "r#22"], force: true, by: "user" });
+    expect((await tasks.get(old.id))!.prs.map((p) => p.number)).toEqual([21, 22]);
+  });
+
+  test("T9: the startup sweep keeps one PR per task too, and a rerun adds nothing", async () => {
+    const first = await tasks.create({ title: "Fix login", repo: "r" });
+    await db.workstreamId("r", "feat-y");
+    await tasks.linkWorkstream([first.id], "r", "feat-y", "agent:chief");
+    await tasks.link(first.id, { prs: ["r#30"], by: "user" });
+    await db.upsertPrStates([pr(30, "other", "MERGED", { mergedAt: Date.now() }), pr(31, "feat-y", "OPEN")]);
+    await db.archive("r", "feat-y");
+    expect(await tasks.sweepPrLinks("orca:sweep")).toBe(1); // the new task
+    const all = await tasks.list({ all: true });
+    expect(all.map((t) => [t.title, t.prs.map((p) => p.number)])).toEqual(expect.arrayContaining([["Fix login", [30]], ["PR 31", [31]]]));
+    expect(await tasks.sweepPrLinks("orca:sweep")).toBe(0);
+    expect((await tasks.list({ all: true })).length).toBe(2);
+  });
+
+  test("T10: a second agent on a task is allowed, and the verb answer says so", async () => {
+    const t = await tasks.create({ title: "Add cache", repo: "r" });
+    await db.workstreamId("r", "feat-a");
+    await db.workstreamId("r", "feat-b");
+    expect(await tasks.linkWorkstream([t.id], "r", "feat-a", "agent:chief")).toBe("");
+    expect(await tasks.linkWorkstream([t.id], "r", "feat-b", "agent:chief")).toBe(` Note: t${t.id} now has 2 agents (also r/feat-a); the aim is one agent per task.`);
+    expect((await tasks.get(t.id))!.agents.length).toBe(2);
+    expect(await tool(["link", `t${t.id}`], { agent: "research" })).toContain(`Note: t${t.id} has 3 agents; the aim is one agent per task.`);
+    // An archived agent does not count.
+    const u = await tasks.create({ title: "Fix login", repo: "r" });
+    await db.workstreamId("r", "feat-d");
+    await tasks.linkWorkstream([u.id], "r", "feat-d", "agent:chief");
+    await db.archive("r", "feat-d");
+    await db.workstreamId("r", "feat-c");
+    expect(await tasks.linkWorkstream([u.id], "r", "feat-c", "agent:chief")).toBe("");
   });
 });
