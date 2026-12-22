@@ -107,7 +107,7 @@ function Sub({ label, disabled, children }: { label: string; disabled?: boolean;
 }
 
 // The menu parts other menus build on (a task's ⋯, TaskActions.tsx).
-export { Item as ActionItem, Sub as ActionSub };
+export { Item as ActionItem, Sub as ActionSub, Sep as ActionSep };
 
 function Label({ children }: { children: ReactNode }) {
   return useContext(SheetMenu) ? null : <DropdownMenuLabel>{children}</DropdownMenuLabel>; // the sheet's group already says it
