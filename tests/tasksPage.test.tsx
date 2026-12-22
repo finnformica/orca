@@ -485,7 +485,8 @@ describe("a task's page", () => {
     expect(one("task-unlink", one("task-pr-list"))).toBeUndefined();
     const [boardPr, linked] = all("task-pr-actions", one("task-pr-list"));
     await menuOpen(boardPr!);
-    expect(menuItems()).toEqual(["Cancel merge when green", "Open", "Copy", "PR", "Slack", "Mark verified", "Rename…", "Hide", "Archive", "Close PR"]);
+    // Its agent runs in a worktree, so the Agents row's menu has Agent ▸ (Stop agent) too.
+    expect(menuItems()).toEqual(["Cancel merge when green", "Open", "Copy", "PR", "Agent", "Slack", "Mark verified", "Rename…", "Hide", "Archive", "Close PR"]);
     await menuPick("Cancel merge when green");
     await waitFor(() => apiFake.calls.includes("cancelMergeWhenGreen:8:feat-ci"));
     await menuOpen(linked!);

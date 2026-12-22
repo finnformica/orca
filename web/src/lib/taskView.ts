@@ -233,7 +233,7 @@ export function taskSummary(
   for (const r of reports.filter((r) => r.outcome?.outcome || r.response?.trim()).sort((a, b) => b.at - a.at)) {
     const isMain = !own && main?.label === r.label;
     if (r.main && r.main.at !== r.at) full.push({ label: `${r.label} · main change`, body: body(r.main.outcome, r.main.response?.trim() ?? ""), ...(isMain ? { primary: true } : {}) });
-    full.push({ label: r.label, body: body(r.outcome, r.response!.trim()), ...(isMain && (!r.main || r.main.at === r.at) ? { primary: true } : {}) });
+    full.push({ label: r.label, body: body(r.outcome, r.response?.trim() ?? ""), ...(isMain && (!r.main || r.main.at === r.at) ? { primary: true } : {}) });
   }
   if (!full.length) return undefined;
   const lines = (s?: { outcome?: AgentOutcome; text: string }): OutcomeSummary =>
