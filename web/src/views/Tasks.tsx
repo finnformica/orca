@@ -7,9 +7,10 @@
 // A linked agent with a board row is drawn with the Agents rows' own parts (AgentParts.tsx): its live
 // state, its PR's state, merge mark, CI and preview link, and its last report.
 // A row stays short (Finn: it was cluttered): the title, ONE status (`taskStatus`: the shown state, or
-// the live worker's state while it is in progress) and the ⋯; under it the PRs with their CI, review
-// and merge-queue chips and +/-, and at its right, under the status, the quick actions of its open PRs
-// (the Agents rows' QuickActionButtons: Address PR, Merge, auto-merge). No other line: no report, no
+// the live worker's state while it is in progress); under it the PRs with their CI, review and
+// merge-queue chips and +/-, and at its right, under the status, the quick actions of its open PRs
+// (the Agents rows' QuickActionButtons: Address PR, Merge, auto-merge) and the ⋯ (beside the status
+// on a row with no PR). No other line: no report, no
 // `orca status` line (Finn found them useless there). Agents, kind, owner and the source message are on the
 // task's page. There the Summary is the whole report with a header per section, the Request starts
 // folded, the Screenshots are every agent's, each PR row has its own ⋯ (TaskActions.tsx `PrActions`),
@@ -169,6 +170,17 @@ function TaskRow({ t }: { t: TaskView }) {
   });
   // The quick actions of the task's workstreams and PRs (TaskActions.tsx): the ⋯, a right-click, or a long-press on touch.
   const menu = useTaskMenu(taskActionTargets(t, rows).length > 0);
+  // The PR quick actions, then the ⋯: on the PR line, else beside the status.
+  const actions = (
+    <span className="ml-auto flex shrink-0 items-center gap-0.5" data-slot="task-row-actions">
+      {quick.length > 0 && (
+        <span className="flex items-center gap-0.5" data-slot="task-row-quick">
+          {quick.map((row) => <QuickActionButtons key={`${row.repo}#${row.prNumber}`} row={row} peek />)}
+        </span>
+      )}
+      <TaskActions t={t} at={menu.at} onClose={menu.close} button />
+    </span>
+  );
   return (
     <div data-slot="task-row" data-task={t.id} data-shown={t.shown} role="link" tabIndex={0} onClick={onClick}
       onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); }} {...menu.handlers}
@@ -181,22 +193,16 @@ function TaskRow({ t }: { t: TaskView }) {
         <span className="ml-auto flex shrink-0 items-center gap-3">
           <span className="text-muted-foreground text-xs max-md:hidden">updated {ago(t.updatedAt)}</span>
           <TaskStatus t={t} />
-          <span className="flex items-center gap-0.5" data-slot="task-row-actions">
-            <TaskActions t={t} at={menu.at} onClose={menu.close} button />
-          </span>
+          {prs.length === 0 && actions}
         </span>
       </div>
-      {/* Only the title line and the PR line (Finn): the quick actions sit at the right of the PR line, under the status and the ⋯. */}
+      {/* Only the title line and the PR line (Finn): the quick actions and the ⋯ sit at the right of the PR line, under the status. */}
       {prs.length > 0 && (
         <div className="flex min-w-0 items-center gap-3">
           <div className="text-muted-foreground flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" data-slot="task-prs">
             {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
           </div>
-          {quick.length > 0 && (
-            <span className="ml-auto flex shrink-0 items-center gap-0.5" data-slot="task-row-quick">
-              {quick.map((row) => <QuickActionButtons key={`${row.repo}#${row.prNumber}`} row={row} peek />)}
-            </span>
-          )}
+          {actions}
         </div>
       )}
     </div>
