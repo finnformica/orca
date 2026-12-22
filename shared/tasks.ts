@@ -115,6 +115,27 @@ export function doneRefusal(input: { prs: number; report?: string; noPr?: boolea
 export const branchPrCounts = (pr: { state: string; mergedAt?: number; closedAt?: number }, taskCreatedAt: number): boolean =>
   pr.state.toUpperCase() === "OPEN" || (pr.mergedAt ?? pr.closedAt ?? 0) >= taskCreatedAt;
 
+/** One PR per task: the PR that already delivers the task (open or merged, other than `pr`), or
+ *  undefined. A closed PR or one Orca has not synced yet does not hold the task. */
+export function taskPrHolder<P extends Pick<TaskPrLink, "repo" | "number" | "state">>(prs: P[], pr: { repo: string; number: number }): P | undefined {
+  return prs.find((p) => !(p.repo === pr.repo && p.number === pr.number) && ["OPEN", "MERGED"].includes(p.state?.toUpperCase() ?? ""));
+}
+
+/** Why `orca task link --pr` refuses a second PR: it names the new-task path and `--force`. */
+export function linkPrRefusal(taskId: number, holder: Pick<TaskPrLink, "repo" | "number" | "state">, pr: { repo: string; number: number }): string {
+  const ref = `${pr.repo}#${pr.number}`;
+  return `refused: ${taskRef(taskId)} already has PR ${holder.repo}#${holder.number} (${holder.state?.toLowerCase() ?? "linked"}). One PR per task: `
+    + `make a new task for ${ref} (orca task add --title "…", then orca task link <new id> --pr ${ref}), or give --force to link it to ${taskRef(taskId)} anyway`;
+}
+
+/** The text of the task Orca makes for a second PR: a link back to the first task. */
+export const splitTaskText = (first: Pick<Task, "id" | "title">, pr: { repo: string; number: number }): string =>
+  `Split from ${taskRef(first.id)} "${first.title}": one PR per task, so ${pr.repo}#${pr.number} has its own task.`;
+
+/** The verb answer's note when a task gets a second live agent. Allowed, only said. */
+export const secondAgentNote = (taskId: number, others: string[]): string =>
+  others.length ? ` Note: ${taskRef(taskId)} now has ${others.length + 1} agents (also ${others.join(", ")}); the aim is one agent per task.` : "";
+
 /** Validate the fields of a new or changed task. Lists every problem at once. */
 export function taskProblems(f: { title?: unknown; kind?: unknown; status?: unknown }, opts: { needTitle?: boolean } = {}): string[] {
   const out: string[] = [];
@@ -126,7 +147,7 @@ export function taskProblems(f: { title?: unknown; kind?: unknown; status?: unkn
   return out;
 }
 
-const agentText = (a: TaskAgentLink): string => (a.repo === "@orca" ? `agent ${a.branch === "orchestrator" ? "chief" : a.branch}` : a.repo === "@errand" ? `errand ${a.branch}` : `${a.repo}/${a.branch}`) + (a.archived ? " (closed)" : "");
+export const agentText = (a: Pick<TaskAgentLink, "repo" | "branch" | "archived">): string => (a.repo === "@orca" ? `agent ${a.branch === "orchestrator" ? "chief" : a.branch}` : a.repo === "@errand" ? `errand ${a.branch}` : `${a.repo}/${a.branch}`) + (a.archived ? " (closed)" : "");
 const prText = (p: TaskPrLink): string => `${p.repo}#${p.number} (${p.state ? p.state.toLowerCase() : "not synced"})`;
 
 /** One line of `orca task list`. */

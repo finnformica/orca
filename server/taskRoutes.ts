@@ -73,7 +73,7 @@ export async function handleTasks(req: Request, url: URL, body: Record<string, u
     if (m[2] === "/reports") return json({ error: "method not allowed" }, 405);
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
     if (m[2]) {
-      return json({ task: await tasks.link(id, { agents: list(body.agents), prs: list(body.prs), remove: body.remove === true, by: "user" }) });
+      return json({ task: await tasks.link(id, { agents: list(body.agents), prs: list(body.prs), remove: body.remove === true, force: body.force === true, by: "user" }) });
     }
     const patch: tasks.TaskPatch = {
       ...(body.title !== undefined ? { title: String(body.title) } : {}), ...(body.text !== undefined ? { text: String(body.text) } : {}),
