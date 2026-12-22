@@ -11,8 +11,8 @@
 // automatic address per (head, reason), at most two per head, four in a row across heads, then it
 // gives up and tells the user. A healthy look ends the streak but keeps the count of its head: a
 // check that flaps on one commit must not open the per-head cap again. Never while the agent runs or
-// has messages queued, never for a workstream the orchestrator marked waiting on the user, never for a repo with `autoUpkeep: false`
-// (or a branch with `upkeepOff`), and at most `autoUpkeepConcurrency` (2) of its runs at once here —
+// has messages queued, never for a workstream the orchestrator marked waiting on the user, never for
+// a repo with `autoUpkeep: false` (or a branch with `upkeepOff`), and at most `autoUpkeepConcurrency` (2) of its runs at once here —
 // each is a full agent run, and the box's memory is shared.
 import * as agent from "./agent";
 import * as db from "./db";
