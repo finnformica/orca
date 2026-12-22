@@ -811,6 +811,10 @@ export async function mergedBranches(cwd: string): Promise<Set<string>> {
 export const closePr = async (cwd: string, pr: number) =>
   after(cwd, (await forRepo(cwd, "closePr")).rest(`{repo}/pulls/${pr}`, { method: "PATCH", body: { state: "closed" } }));
 
+/** Post a comment on a PR's conversation. */
+export const commentPr = async (cwd: string, pr: number, body: string) =>
+  (await forRepo(cwd, "commentPr")).rest(`{repo}/issues/${pr}/comments`, { method: "POST", body: { body } });
+
 /** Add a label to a PR (e.g. to trigger the deploy-preview action). */
 export const addLabel = async (cwd: string, pr: number, label: string) =>
   after(cwd, (await forRepo(cwd, "addLabel")).rest(`{repo}/issues/${pr}/labels`, { method: "POST", body: { labels: label.split(",").map((l) => l.trim()).filter(Boolean) } }));

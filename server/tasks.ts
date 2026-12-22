@@ -9,7 +9,7 @@ import { agentBranch } from "../shared/agents";
 import { ORCHESTRATOR_REPO } from "../web/src/workstream";
 import { ERRAND_REPO } from "../shared/errands";
 import {
-  agentText, branchPrCounts, doneRefusal, linkPrRefusal, parseAgentRef, secondAgentNote, splitTaskText, taskPrHolder, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, statusLabel, taskProblems, taskRef, taskShownState,
+  agentText, branchPrCounts, closedMark, doneRefusal, linkPrRefusal, parseAgentRef, secondAgentNote, splitTaskText, taskPrHolder, taskAgentChat, parsePrRef, parseTaskKind, parseTaskStatus, statusLabel, taskProblems, taskRef, taskShownState,
   type Task, type TaskAgentLink, type TaskKind, type TaskOrigin, type TaskPrLink, type TaskStatus, type TaskView,
 } from "../shared/tasks";
 import { splitSource, withSource, type TaskSource } from "../shared/taskSource";
@@ -27,7 +27,7 @@ type Row = {
 };
 // The stored text holds the source marker (shared/taskSource.ts); the task's text never shows it.
 const toTask = (r: Row): Task => ({
-  id: Number(r.id), title: r.title, ...splitSource(r.text), kind: r.kind, status: r.status, origin: r.origin,
+  id: Number(r.id), title: r.title, ...splitSource(closedMark.split(r.text).stored), ...(closedMark.split(r.text).closed ? { closed: true } : {}), kind: r.kind, status: r.status, origin: r.origin,
   ...(r.repo ? { repo: r.repo } : {}), ...(r.owner_agent ? { owner: r.owner_agent } : {}),
   ...(r.note ? { note: r.note } : {}), ...(r.report ? { report: r.report } : {}),
   createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), ...(r.done_at !== null ? { doneAt: Number(r.done_at) } : {}),
@@ -141,9 +141,10 @@ export async function create(input: NewTask, now = Date.now()): Promise<TaskView
   return (await views([toTask(row!)]))[0]!;
 }
 
-export type TaskPatch = { title?: string; text?: string; kind?: unknown; repo?: string | null; owner?: string | null; status?: unknown; note?: string; report?: string; noPr?: boolean };
+export type TaskPatch = { title?: string; text?: string; kind?: unknown; repo?: string | null; owner?: string | null; status?: unknown; note?: string; report?: string; noPr?: boolean; closed?: boolean };
 
-/** Change a task. A move to done needs a delivery record (`doneRefusal`); a move away clears done_at. */
+/** Change a task. A move to done needs a delivery record (`doneRefusal`) unless it closes the task
+ *  (`closed`); a move away clears done_at and the closed mark. */
 export async function update(id: number, patch: TaskPatch, now = Date.now()): Promise<TaskView> {
   const problems = taskProblems({ ...(patch.title !== undefined ? { title: patch.title } : {}), kind: patch.kind, status: patch.status });
   if (patch.title !== undefined && !patch.title.trim()) problems.unshift("--title cannot be empty");
@@ -151,7 +152,8 @@ export async function update(id: number, patch: TaskPatch, now = Date.now()): Pr
   const t = await must(id);
   const status = patch.status === undefined ? t.status : parseTaskStatus(patch.status)!;
   const report = patch.report !== undefined ? patch.report.trim() : t.report;
-  if (status === "done" && t.status !== "done") {
+  const closed = status === "done" && (patch.closed ?? t.closed ?? false);
+  if (status === "done" && t.status !== "done" && !closed) {
     const refusal = doneRefusal({ prs: t.prs.length, report, noPr: patch.noPr });
     if (refusal) throw new TaskError(refusal);
   }
@@ -160,13 +162,22 @@ export async function update(id: number, patch: TaskPatch, now = Date.now()): Pr
   const doneAt = status === "done" ? (t.doneAt ?? now) : null;
   await db.withRetry((sql) => sql`
     UPDATE task SET
-      title = ${patch.title?.trim() ?? t.title}, text = ${withSource(patch.text !== undefined ? patch.text.trim() : t.text, t.source)}, kind = ${kind},
+      title = ${patch.title?.trim() ?? t.title}, text = ${closedMark.with(withSource(patch.text !== undefined ? patch.text.trim() : t.text, t.source), closed)}, kind = ${kind},
       repo = ${patch.repo !== undefined ? patch.repo || null : t.repo ?? null},
       owner_agent = ${patch.owner !== undefined ? patch.owner || null : t.owner ?? null},
       status = ${status}, note = ${patch.note !== undefined ? patch.note.trim() || null : t.note ?? null}, report = ${report || null},
       done_at = ${doneAt}, updated_at = ${now}
     WHERE user_id = ${user()} AND id = ${id}`);
   return must(id);
+}
+
+/** The tasks that hold a PR: an explicit link, or a live agent on its branch. */
+export async function idsForPr(repo: string, number: number, branch: string): Promise<number[]> {
+  const rows = await db.withRetry((sql) => sql`
+    SELECT task_id FROM task_pr WHERE user_id = ${user()} AND repo = ${repo} AND number = ${number}
+    UNION SELECT ta.task_id FROM task_agent ta JOIN workstream w ON w.id = ta.workstream_id
+    WHERE w.user_id = ${user()} AND w.repo = ${repo} AND w.branch = ${branch} AND w.archived_at IS NULL` as Promise<{ task_id: string | number }[]>);
+  return rows.map((r) => Number(r.task_id));
 }
 
 /** Pending tasks move to in progress: an agent started on them. Done ones stay done. */

@@ -32,6 +32,8 @@ export type TaskPrLink = { repo: string; number: number; state?: string; title?:
 export type Task = {
   id: number; title: string; text: string; kind: TaskKind; repo?: string; status: TaskStatus; owner?: string; origin: TaskOrigin;
   note?: string; report?: string; createdAt: number; updatedAt: number; doneAt?: number;
+  /** The user closed it, or its last PR closed unmerged (`closedMark`): done, delivered or not. */
+  closed?: boolean;
   /** The user's message that asked for the task (shared/taskSource.ts), when it came from one. */
   source?: TaskSource;
 };
@@ -92,9 +94,11 @@ export function parseAgentRef(v: unknown): { name: string } | { repo: string; br
  *  with a report (a report cannot deliver a task whose PR is still open); else a report delivers;
  *  else the PRs decide once none is open and one merged; a done task with an open PR is awaiting
  *  delivery. */
-export function taskShownState(t: Pick<Task, "status" | "report">, prs: Pick<TaskPrLink, "state">[]): TaskShownState {
+export function taskShownState(t: Pick<Task, "status" | "report" | "closed">, prs: Pick<TaskPrLink, "state">[]): TaskShownState {
   const stored = statusLabel(t.status);
   const states = prs.map((p) => p.state?.toUpperCase());
+  // A closed task is done: delivered when a PR merged or a report says so, else closed without delivery.
+  if (t.closed && t.status === "done") return states.includes("MERGED") || t.report?.trim() ? "done" : "closed without delivery";
   if (states.some((s) => s !== undefined && s !== "MERGED" && s !== "CLOSED")) return t.status === "done" ? "awaiting delivery" : stored;
   if (t.report?.trim()) return "done";
   if (!prs.length) return stored;
@@ -102,6 +106,29 @@ export function taskShownState(t: Pick<Task, "status" | "report">, prs: Pick<Tas
   if (states.includes("MERGED")) return "done";
   return t.status === "done" ? "closed without delivery" : stored;
 }
+
+/** The closed marker: one hidden line at the end of `task.text`, after the source marker (no
+ *  schema change, like shared/taskSource.ts). The store strips it on read. */
+const CLOSED_MARK = /\n*<!-- orca:closed -->\s*$/;
+export const closedMark = {
+  split: (stored: string): { stored: string; closed: boolean } =>
+    CLOSED_MARK.test(stored) ? { stored: stored.replace(CLOSED_MARK, ""), closed: true } : { stored, closed: false },
+  with: (stored: string, closed: boolean): string => {
+    const body = stored.replace(CLOSED_MARK, "");
+    return closed ? `${body}${body ? "\n\n" : ""}<!-- orca:closed -->` : body;
+  },
+};
+
+/** Whether a PR that closed unmerged closes the task: it is not closed or done yet, and no linked PR
+ *  is open, merged or not synced. */
+export function closesOnPrClosed(t: Pick<TaskView, "status" | "closed" | "prs">): boolean {
+  if (t.closed || t.status === "done" || !t.prs.length) return false;
+  return t.prs.every((p) => p.state?.toUpperCase() === "CLOSED");
+}
+
+/** The comment Orca posts on a PR it closes because the user closed its task. */
+export const taskClosedComment = (t: Pick<Task, "id" | "title">): string =>
+  `Closed by Orca: the task ${taskRef(t.id)} "${t.title}" was closed.`;
 
 /** Why `orca task done` is refused, or undefined: completion needs a delivery record (a linked PR, a
  *  report, or `--no-pr` for a task that needs no merge). */
