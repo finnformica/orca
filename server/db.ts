@@ -1437,6 +1437,34 @@ export const MIGRATIONS: MigrationStep[] = [
       WHERE a.linked_by = 'backfill'
         AND NOT EXISTS (SELECT 1 FROM task_pr x WHERE x.task_id = t.id AND x.repo = a.repo AND x.number = a.number);`,
   },
+  {
+    name: "20261213-task-decision",
+    idempotent: true,
+    // A task's decisions (POC of chorca's decision tree; store server/decisions.ts, rules
+    // shared/taskDecisions.ts). One row per decision; its uid is `d<id>`. `under_uid` names the
+    // parent decision ('d<id>'), `under_option` the parent's option then. `operator_*` is set only by
+    // the user's choice. Void is derived, never stored. `proposed` and `started` wait for proposals.
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_decision (
+        id BIGSERIAL PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        task_id BIGINT NOT NULL REFERENCES task(id),
+        question TEXT NOT NULL,
+        options JSONB NOT NULL,
+        chosen TEXT NOT NULL,
+        why TEXT,
+        under_uid TEXT,
+        under_option TEXT,
+        operator_at BIGINT,
+        operator_was TEXT,
+        proposed BOOLEAN NOT NULL DEFAULT false,
+        started JSONB,
+        workstream_id BIGINT REFERENCES workstream(id),
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS task_decision_task ON task_decision (task_id, created_at);`,
+  },
 ];
 
 export type MigrationMismatch = { id: number; recorded: string; expected: string; idempotent: boolean };
