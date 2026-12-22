@@ -210,9 +210,14 @@ export function newestReport(label: string, turns: ReportTurn[]): AgentReport | 
  *  from the task's own report, else from the main-change run of its workers (`mainReport`: a run
  *  that committed wins, the newest wins), never from a CI, lint, conflict, review or screenshot run.
  *  What falls back to the task's title and the first line of its request; How, for a report from
- *  before the lines, to its first two readable lines. `full` is every source as markdown, for Show
- *  full report. Shown when the task is finished or awaits delivery, or no agent of it runs. */
-export type TaskSummary = { what?: string; why?: string; how?: string; full: { label: string; body: string }[] };
+ *  before the lines, to its first two readable lines. `report` is the whole primary source (the
+ *  task's report, else that main run) as markdown with a `###` header per section (`outcomeMarkdown`),
+ *  always shown in full (Finn: never a cut). `full` is every source the same way; the primary one is
+ *  marked. Shown when the task is finished or awaits delivery, or no agent of it runs. */
+export type TaskSummary = {
+  what?: string; why?: string; how?: string; report: string; label: string;
+  full: { label: string; body: string; primary?: boolean }[];
+};
 const FINISHED_STATES: TaskShownState[] = ["done", "awaiting delivery", "checking delivery", "closed without delivery"];
 
 export function taskSummary(
@@ -222,18 +227,102 @@ export function taskSummary(
   const own = t.report?.trim() ? { outcome: parseAgentOutcome(t.report), text: t.report.trim() } : undefined;
   const mains = reports.flatMap((r) => (r.main ? [{ label: r.label, ...r.main }] : []))
     .sort((a, b) => Number(b.commits) - Number(a.commits) || b.at - a.at);
-  const main = mains[0] && { label: mains[0].label, outcome: mains[0].outcome, text: mains[0].outcome ? reportMarkdown(mains[0].outcome) : mains[0].response?.trim() ?? "" };
-  const full: TaskSummary["full"] = own ? [{ label: "Task report", body: own.text }] : [];
+  const main = mains[0] && { label: mains[0].label, at: mains[0].at, outcome: mains[0].outcome, text: mains[0].response?.trim() ?? "" };
+  const body = (outcome: AgentOutcome | undefined, text: string) => (outcome ? outcomeMarkdown(outcome) : structureMarkdown(text));
+  const full: TaskSummary["full"] = own ? [{ label: "Task report", body: body(own.outcome, own.text), primary: true }] : [];
   for (const r of reports.filter((r) => r.outcome?.outcome || r.response?.trim()).sort((a, b) => b.at - a.at)) {
-    if (r.main && r.main.at !== r.at) full.push({ label: `${r.label} · main change`, body: r.main.outcome ? reportMarkdown(r.main.outcome) : r.main.response?.trim() ?? "" });
-    full.push({ label: r.label, body: r.outcome ? reportMarkdown(r.outcome) : r.response!.trim() });
+    const isMain = !own && main?.label === r.label;
+    if (r.main && r.main.at !== r.at) full.push({ label: `${r.label} · main change`, body: body(r.main.outcome, r.main.response?.trim() ?? ""), ...(isMain ? { primary: true } : {}) });
+    full.push({ label: r.label, body: body(r.outcome, r.response!.trim()), ...(isMain && (!r.main || r.main.at === r.at) ? { primary: true } : {}) });
   }
   if (!full.length) return undefined;
   const lines = (s?: { outcome?: AgentOutcome; text: string }): OutcomeSummary =>
     (s && (s.outcome?.summary ?? outcomeSummary(s.outcome?.outcome ?? s.text))) || {};
   const a = lines(own), b = lines(main);
   const old = !a.how && !b.how ? readableLines((own?.outcome?.outcome || own?.text) ?? (main?.outcome?.outcome || main?.text) ?? "", 2).join(" ") : "";
-  return { what: a.what ?? b.what ?? taskWhat(t), why: a.why ?? b.why, how: a.how ?? b.how ?? (old || undefined), full };
+  const what = a.what ?? b.what ?? taskWhat(t), why = a.why ?? b.why, how = a.how ?? b.how;
+  // The report: What / Why / How as the task's, then the rest of the primary source. An old report's
+  // How (its first lines) is not repeated: its text is under This run.
+  const src = own ?? main;
+  const lead = { what, why, how };
+  const report = src
+    ? src.outcome ? outcomeMarkdown(src.outcome, lead) : [summaryHeaders(lead), structureMarkdown(src.text, { outcome: true, dropSummary: true })].filter(Boolean).join("\n\n")
+    : summaryHeaders(lead);
+  const label = own ? "Task report" : main ? main.label : full[0]!.label;
+  return { what, why, how: how ?? (old || undefined), report, label, full };
+}
+
+/** The headers a report reads in, in the summary's order. */
+export const REPORT_SECTIONS = ["What", "Why", "How", "This run", "Remaining", "Decisions", "Verification", "Commits"] as const;
+const LABELS = ["what", "why", "how", "this run", "outcome", "verification", "decisions", "remaining", "commits"];
+// A label line: `What: x`, `- What: x`, `**What:** x`, `**What**: x`, `**Decisions**`. Plain text needs
+// the colon ("What happened" is prose); a bold label needs none.
+const LABEL_LINE = new RegExp(`^\\s*(?:[-*+]\\s+)?(\\*\\*|__)?(${LABELS.join("|")})\\s*(?:(:)\\s*(\\*\\*|__)?|(\\*\\*|__)\\s*(:)?)\\s*(.*)$`, "i");
+const HEADING = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/;
+const title = (s: string) => s.replace(/\*\*|__/g, "").replace(/:\s*$/, "").trim();
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+
+/** Markdown with a `###` header per section, so a report or a request reads like the summary: a
+ *  `What:` line or a bold label (`**Decisions**`, `**Why:** …`) becomes its own header with its text
+ *  under it, and a `#` heading becomes `###`. `outcome`: the text is an Outcome section (or holds one
+ *  after an `Outcome` heading), so the prose after What / Why / How goes under This run.
+ *  `dropSummary` leaves the What / Why / How lines out (the caller wrote them). Code blocks stay. */
+export function structureMarkdown(md: string, opts: { outcome?: boolean; dropSummary?: boolean } = {}): string {
+  const out: string[] = [];
+  let fence = false, inOutcome = Boolean(opts.outcome), thisRun = inOutcome, field = "";
+  const header = (h: string) => out.push("", `### ${h}`, "");
+  for (const line of md.split(/\r?\n/)) {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) fence = !fence;
+    if (fence || /^\s*(`{3,}|~{3,})/.test(line)) { out.push(line); continue; }
+    const h = line.match(HEADING);
+    if (h) {
+      const name = title(h[1]!);
+      field = "";
+      if (name.toLowerCase() === "outcome") { inOutcome = thisRun = true; continue; }
+      inOutcome = thisRun = false;
+      header(LABELS.includes(name.toLowerCase()) ? cap(name) : name);
+      continue;
+    }
+    const m = line.match(LABEL_LINE);
+    // `**What: x**` closes its bold at the end of the line.
+    const rest = m ? (m[1] && !m[4] && !m[5] ? m[7]!.replace(/(?:\*\*|__)\s*$/, "") : m[7]!).trim() : "";
+    // A bold label with no colon is a header only alone on its line: "**How** to …" is prose.
+    if (m && (m[3] || m[6] || (m[1] && m[5] && !rest))) {
+      const name = m[2]!.toLowerCase();
+      field = "";
+      if (name === "outcome") { inOutcome = thisRun = true; if (rest) out.push(rest); continue; }
+      if (["what", "why", "how"].includes(name)) {
+        field = name;
+        if (opts.dropSummary) continue;
+      } else if (inOutcome) { inOutcome = thisRun = false; }
+      header(name === "this run" ? "This run" : cap(name));
+      if (name === "this run") thisRun = false;
+      if (rest) out.push(rest);
+      continue;
+    }
+    if (field && /^\s/.test(line) && line.trim()) { if (!opts.dropSummary) out.push(line.trim()); continue; }
+    if (line.trim()) field = "";
+    if (inOutcome && thisRun && line.trim()) { header("This run"); thisRun = false; }
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** What / Why / How as headers, each with its text; a missing one is left out. */
+function summaryHeaders(s: OutcomeSummary): string {
+  return ([["What", s.what], ["Why", s.why], ["How", s.how]] as const).filter(([, v]) => v).map(([k, v]) => `### ${k}\n\n${v}`).join("\n\n");
+}
+
+/** A worker's report as markdown with one `###` header per section, in `REPORT_SECTIONS` order: What,
+ *  Why, How (`lead` replaces the report's own), This run (the rest of the Outcome), then Remaining,
+ *  Decisions, Verification and Commits as lists. */
+export function outcomeMarkdown(o: AgentOutcome, lead?: OutcomeSummary): string {
+  const list = (h: string, items: string[]) => (items.length ? `### ${h}\n\n${items.map((v) => `- ${v}`).join("\n")}` : "");
+  const sum = lead ?? o.summary ?? {};
+  return [
+    summaryHeaders(sum), structureMarkdown(o.outcome, { outcome: true, dropSummary: true }),
+    list("Remaining", o.remaining), list("Decisions", o.decisions), list("Verification", o.verification), list("Commits", o.commits),
+  ].filter(Boolean).join("\n\n");
 }
 
 /** The task's request in one short line: its title, plus the first sentence of its text when that
@@ -245,12 +334,6 @@ export function taskWhat(t: Partial<Pick<TaskView, "title" | "text">>): string |
   const first = (readableLines(t.text ?? "", 1)[0] ?? "").match(/^.*?[.!?](?=\s|$)|^.*$/)![0]!.trim();
   if (title) return first && first !== title && title.length + first.length + 2 <= WHAT_CHARS ? `${title}: ${first}` : title;
   return first.length > WHAT_CHARS ? `${first.slice(0, WHAT_CHARS - 1).trimEnd()}…` : first || undefined;
-}
-
-/** A worker's report as markdown: the outcome, then its Decisions and Remaining. */
-function reportMarkdown(o: AgentOutcome): string {
-  const list = (title: string, items: string[]) => (items.length ? [`**${title}**`, ...items.map((v) => `- ${v}`)].join("\n") : "");
-  return [o.outcome, list("Decisions", o.decisions), list("Remaining", o.remaining)].filter(Boolean).join("\n\n");
 }
 
 /** The first `n` lines of markdown with text, without heading, bullet, quote or emphasis marks. */

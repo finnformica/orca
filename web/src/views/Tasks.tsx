@@ -7,9 +7,13 @@
 // A linked agent with a board row is drawn with the Agents rows' own parts (AgentParts.tsx): its live
 // state, its PR's state, merge mark, CI and preview link, and its last report.
 // A row stays short (Finn: it was cluttered): the title, ONE status (`taskStatus`: the shown state, or
-// the live worker's state while it is in progress), the PRs with their +/- and the workers' last
-// reports. Agents, kind, owner and the source message are on the task's page. There each PR's diff is
-// the agent page's own Files changed view (FilesChanged.tsx), on the same query cache entry.
+// the live worker's state while it is in progress), the quick actions of its open PRs (the Agents
+// rows' QuickActionButtons: Address PR, Merge, auto-merge) and the ⋯; under it the PRs with their CI,
+// review and merge-queue chips and +/-, and the workers' `orca status` line (plan, waiting on). No
+// report line: Finn found it useless there. Agents, kind, owner and the source message are on the
+// task's page. There the Summary is the whole report with a header per section, the Request starts
+// folded, the Screenshots are every agent's, each PR row has its own ⋯ (TaskActions.tsx `PrActions`),
+// and each PR's diff is its own section, the agent page's Files changed view (FilesChanged.tsx).
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { getDefaultStore } from "jotai";
 import { useQuery } from "@tanstack/react-query";
@@ -17,14 +21,14 @@ import { ChevronDown, GitPullRequest, ListTodo, Loader2, MessageSquare, Plus, Qu
 import { api } from "../api";
 import { useWorkstreams, type Row } from "../store";
 import { TerminalDialog } from "@/components/Terminal";
-import { agentReportLine, ago, rowTone } from "../workstream";
+import { ago, rowTone } from "../workstream";
 import { diffTotals, parseDiff } from "../diff";
 import { statusLabel, type TaskAgentLink, type TaskPrLink, type TaskShownState, type TaskView } from "../../../shared/tasks";
 import { agentSide, sideLabel } from "../../../shared/rooms";
 import { AGENTS_REPO } from "../../../shared/integrations";
 import {
   EMPTY_TASK_QUERY, USER_OWNER, agentLabel, agentRef, agentRow, agentTarget, filterTasks, newestReport, parseTaskQuery, prStateLabel,
-  taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery, type TaskSummary,
+  readableLines, structureMarkdown, taskFacets, taskPath, taskPrs, taskQueryString, taskRef, taskStatus, taskSummary, type TaskQuery,
 } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
 import { useTask, useTasks } from "@/lib/useTasks";
@@ -33,14 +37,17 @@ import { openAgentChat } from "@/lib/orchestratorOpen";
 import { notifyLocal } from "@/lib/notificationStore";
 import { navigate, useSearch } from "@/lib/route";
 import { cn } from "@/lib/utils";
-import { Empty, RepoBadge, RowSkeleton, StatusDot, VCard, type DotTone } from "@/components/console";
+import { Empty, OrchStatusNote, RepoBadge, RowSkeleton, StatusDot, VCard, type DotTone } from "@/components/console";
 import { AgentPill } from "@/components/AgentPill";
 import { Markdown } from "@/components/Markdown";
+import { ScreenshotsCard } from "@/components/Screenshots";
 import { CiChip } from "./PrPanels";
-import { AgentSignals, PrSignals, ReportLine, TONE_DOT } from "./AgentParts";
+import { AgentSignals, PrSignals, TONE_DOT } from "./AgentParts";
 import { FilesChanged } from "./FilesChanged";
 import { StatusHoverCard } from "./StatusCard";
-import { TaskActions, useTaskMenu } from "./TaskActions";
+import { PrActions, TaskActions, useTaskMenu } from "./TaskActions";
+import { QuickActionButtons } from "./WorkstreamActions";
+import { ReviewCluster } from "./Review";
 import { taskActionTargets } from "@/lib/taskActions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -153,16 +160,22 @@ function TaskRow({ t }: { t: TaskView }) {
     if (!e.currentTarget.contains(el) || (el !== e.currentTarget && el.closest(INTERACTIVE))) return;
     open();
   };
-  // The agents are on the task's page; here only their last reports.
-  const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [{ a, row }] : []; });
+  const live = t.agents.flatMap((a) => { const row = agentRow(a, rows); return row ? [row] : []; });
   const prs = taskPrs(t, rows);
-  // The quick actions of the task's workstreams and PRs (TaskActions.tsx): right-click, or long-press on touch.
+  // The quick actions of each open PR the board has a row for, as on the Agents rows (they only peek
+  // at the review cache: never one fetch per row).
+  const quick = prs.flatMap((p) => {
+    const row = rows.find((r) => r.repo === p.repo && r.prNumber === p.number && r.lane !== "DONE");
+    return row ? [row] : [];
+  });
+  // The workers' `orca status` lines (plan, waiting on), each once.
+  const notes = live.filter((r) => r.orchStatus?.plan || r.orchStatus?.waitingOn);
+  // The quick actions of the task's workstreams and PRs (TaskActions.tsx): the ⋯, a right-click, or a long-press on touch.
   const menu = useTaskMenu(taskActionTargets(t, rows).length > 0);
   return (
     <div data-slot="task-row" data-task={t.id} data-shown={t.shown} role="link" tabIndex={0} onClick={onClick}
-      onKeyDown={(e) => { if (e.key === "Enter") open(); }} {...menu.handlers}
+      onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); }} {...menu.handlers}
       className="hover:bg-accent/40 flex cursor-pointer flex-col gap-1.5 px-4 py-3 [-webkit-touch-callout:none]">
-      <TaskActions t={t} at={menu.at} onClose={menu.close} />
       <div className="flex min-w-0 items-center gap-2">
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{taskRef(t.id)}</span>
         <span className="min-w-0 truncate text-[13px] font-medium" data-slot="task-title">{t.title}</span>
@@ -171,6 +184,10 @@ function TaskRow({ t }: { t: TaskView }) {
         <span className="ml-auto flex shrink-0 items-center gap-3">
           <span className="text-muted-foreground text-xs max-md:hidden">updated {ago(t.updatedAt)}</span>
           <TaskStatus t={t} />
+          <span className="flex items-center gap-0.5" data-slot="task-row-actions">
+            {quick.map((row) => <QuickActionButtons key={`${row.repo}#${row.prNumber}`} row={row} peek />)}
+            <TaskActions t={t} at={menu.at} onClose={menu.close} button />
+          </span>
         </span>
       </div>
       {prs.length > 0 && (
@@ -178,11 +195,7 @@ function TaskRow({ t }: { t: TaskView }) {
           {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
         </div>
       )}
-      {live.some(({ row }) => agentReportLine(row)) && (
-        <div className="flex min-w-0 flex-col gap-1" data-slot="task-agent-lines">
-          {live.map(({ a, row }) => <ReportLine key={a.workstreamId} row={row} className="text-xs" />)}
-        </div>
-      )}
+      {notes.map((row) => <OrchStatusNote key={`${row.repo}::${row.branch}`} status={row.orchStatus} />)}
     </div>
   );
 }
@@ -276,7 +289,8 @@ const refuseSend = async (): Promise<void> => {
 
 /** A linked PR: its number (to GitHub) and its state. With a board row (an open PR, or one merged
  *  this week) it gets the Agents rows' PR parts (PrSignals): the state pill, the merge mark, CI and
- *  the preview link. Else pr_state's word and, while open, the board's CI chip. */
+ *  the preview link, and while open the review cluster. Else pr_state's word and, while open, the
+ *  board's CI chip. */
 function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {
   const rows = useWorkstreams();
   const row = rows.find((r) => r.repo === p.repo && r.prNumber === p.number);
@@ -293,6 +307,7 @@ function PrChip({ p, taskRepo }: { p: TaskPrLink; taskRepo?: string }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1 [&_[data-slot=badge]]:h-5 [&_[data-slot=badge]]:px-1.5 [&_[data-slot=badge]]:py-0 [&_[data-slot=badge]]:text-[11px]" data-slot="task-pr" data-pr={`${p.repo}#${p.number}`} data-state={prStateLabel(p.state)} onClick={(e) => e.stopPropagation()}>
       {row ? <PrSignals row={row} link={link} /> : <>{link}<span>{prStateLabel(p.state)}</span>{ci && <CiChip repo={p.repo} prNumber={p.number} ciStatus={ci} />}</>}
+      {row?.prNumber && row.lane !== "DONE" && <ReviewCluster row={row} />}
       {stat}
     </span>
   );
@@ -399,13 +414,12 @@ export function TaskPage({ id }: { id: number }) {
         </div>
       </div>
       <TaskSummaryCard t={t} prs={prs} />
+      <TaskScreenshots t={t} />
       {/* The page's width, not the viewport's (a docked panel narrows it too): narrow, Agents and PRs
           go under the request and the report in one column. */}
       <div className="grid grid-cols-1 gap-5 @min-[62rem]/page:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]" data-slot="task-columns">
         <div className="min-w-0 space-y-5">
-          <VCard title="Request" slot="task-text" bodyClass="px-4 py-3 text-[13px]">
-            {t.text.trim() ? <Markdown>{t.text}</Markdown> : <p className="text-muted-foreground">No text.</p>}
-          </VCard>
+          <RequestCard text={t.text} />
           <EditableText title="Progress note" slot="task-note" value={t.note ?? ""} busy={busy} empty="No note yet."
             onSave={(note) => act("Save note", () => api.updateTask(t.id, { note }))} />
           <EditableText title="Report" slot="task-report" value={t.report ?? ""} busy={busy} empty="No report. A report delivers a task with no PR."
@@ -426,7 +440,9 @@ export function TaskPage({ id }: { id: number }) {
                 <div className="flex items-center gap-2">
                   <PrChip p={p} taskRepo={t.repo} />
                   {p.via === "branch" && <span className="text-muted-foreground text-xs">from an agent's branch</span>}
-                  {p.via === "link" && <span className="ml-auto"><UnlinkButton label={`Unlink ${p.repo}#${p.number}`} busy={busy} onClick={() => void act("Unlink PR", () => api.linkTask(t.id, { prs: [`${p.repo}#${p.number}`], remove: true }))} /></span>}
+                  {/* The Agents row's ⋯ for this PR; a PR linked by hand also unlinks there (it was a ✕). */}
+                  <span className="ml-auto shrink-0"><PrActions p={p}
+                    onUnlink={p.via === "link" && !busy ? () => void act("Unlink PR", () => api.linkTask(t.id, { prs: [`${p.repo}#${p.number}`], remove: true })) : undefined} /></span>
                 </div>
                 {p.title && <span className="text-muted-foreground truncate text-xs">{p.title}</span>}
               </div>
@@ -443,10 +459,15 @@ export function TaskPage({ id }: { id: number }) {
   );
 }
 
-/** The outcome summary (`taskSummary`) of the TASK, not of its last run: What / Why / How as three
- *  rows of one markdown block cut to four lines, the task's PRs under it, and Show full report for
- *  every source. Each worker's and errand's report is read from its turns (`/api/tasks/<id>/reports`,
- *  by workstream id), so a reaped, archived worker counts. */
+/** Markdown with the summary's `###` headers: small, bold, with room above each but the first. */
+const REPORT_MD = "prose-headings:text-heading prose-h3:mt-4 prose-h3:mb-1 prose-h3:text-[13px] prose-h3:font-semibold prose-h3:first:mt-0 prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0";
+
+/** The outcome summary (`taskSummary`) of the TASK, not of its last run: the whole report of its
+ *  primary source (the task's report, else its main-change run), always in full (Finn: never a cut),
+ *  with a header per section — What, Why, How, This run, Remaining, Decisions, Verification, Commits.
+ *  The task's PRs under it, and Other reports for the other sources. Each worker's and errand's
+ *  report is read from its turns (`/api/tasks/<id>/reports`, by workstream id), so a reaped,
+ *  archived worker counts. */
 function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   const rows = useWorkstreams();
   const [open, setOpen] = useState(false);
@@ -466,6 +487,7 @@ function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   const running = agents.some((a) => agentRow(a, rows)?.agentStatus === "running");
   const sum = taskSummary(t, reports, running);
   if (!sum) return null;
+  const others = sum.full.filter((f) => !f.primary);
   const prChips = prs.length > 0 && (
     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1" data-slot="task-summary-prs">
       {prs.map((p) => <PrChip key={`${p.repo}#${p.number}`} p={p} taskRepo={t.repo} />)}
@@ -473,21 +495,18 @@ function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   );
   return (
     <VCard title="Summary" slot="task-summary" bodyClass="px-4 py-3 text-[13px]"
-      aside={<Button variant="ghost" size="sm" className="h-7 text-[13px]" data-slot="task-summary-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {open ? "Hide full report" : "Show full report"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+      aside={others.length > 0 && <Button variant="ghost" size="sm" className="h-7 text-[13px]" data-slot="task-summary-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide other reports" : `Other reports (${others.length})`}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
       </Button>}>
-      {/* ONE markdown block, cut to four lines by a CSS line clamp: the same renderer as the full
-          report, so bold, code, links and lists show here too. */}
-      <div data-slot="task-summary-text"><Markdown className="line-clamp-4 prose-p:my-0 prose-p:leading-6 prose-ul:my-0 prose-ol:my-0 prose-li:my-0 prose-headings:my-0 prose-headings:text-[13px] prose-pre:my-0">
-        {summaryMarkdown(sum)}
-      </Markdown></div>
-      {prChips && <div className="text-muted-foreground mt-2 text-xs" data-slot="task-summary-pr-row">{prChips}</div>}
+      <p className="text-muted-foreground mb-2 text-xs" data-slot="task-summary-source">{sum.label}</p>
+      <div data-slot="task-summary-text"><Markdown className={REPORT_MD}>{sum.report}</Markdown></div>
+      {prChips && <div className="text-muted-foreground mt-3 text-xs" data-slot="task-summary-pr-row">{prChips}</div>}
       {open && (
         <div className="mt-3 space-y-4 border-t pt-3" data-slot="task-summary-full">
-          {sum.full.map((f, i) => (
+          {others.map((f, i) => (
             <div key={i} className="min-w-0 space-y-1">
               <p className="text-muted-foreground text-xs">{f.label}</p>
-              <Markdown>{f.body}</Markdown>
+              <Markdown className={REPORT_MD}>{f.body}</Markdown>
             </div>
           ))}
         </div>
@@ -496,10 +515,36 @@ function TaskSummaryCard({ t, prs }: { t: TaskView; prs: TaskPrLink[] }) {
   );
 }
 
-/** The summary as one markdown text: What / Why / How as three rows, each a bold label and its text. */
-function summaryMarkdown(sum: TaskSummary): string {
-  return ([["What", sum.what], ["Why", sum.why], ["How", sum.how]] as const)
-    .map(([label, text]) => `**${label}:** ${text || "_Not in the report._"}`).join("\n\n");
+/** The task's request, folded at first (Finn): its first readable line, and Show for the whole text
+ *  with the summary's headers (`structureMarkdown`). */
+function RequestCard({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const md = useMemo(() => structureMarkdown(text), [text]);
+  const first = readableLines(text, 1)[0];
+  return (
+    <VCard title="Request" slot="task-text" bodyClass="px-4 py-3 text-[13px]"
+      aside={first && <Button variant="ghost" size="sm" className="h-7 text-[13px]" data-slot="task-text-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide" : "Show"}<ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+      </Button>}>
+      {!first
+        ? <p className="text-muted-foreground">No text.</p>
+        : open
+          ? <div data-slot="task-text-full"><Markdown className={REPORT_MD}>{md}</Markdown></div>
+          : <p className="text-muted-foreground truncate" data-slot="task-text-preview">{first}</p>}
+    </VCard>
+  );
+}
+
+/** Every shot the task's agents reported (the agent page's Screenshots card over each of them),
+ *  newest run first. A named agent has no shots of its own: its workers are linked too. */
+function TaskScreenshots({ t }: { t: TaskView }) {
+  const rows = useWorkstreams();
+  const agents = t.agents.filter((a) => a.repo !== AGENTS_REPO);
+  const sources = agents.map((a) => ({ repo: a.repo, branch: a.branch, label: agentLabel(a, rows) }));
+  // A run that ends changes the board row: read the shots again.
+  const version = agents.map((a) => agentRow(a, rows)?.agentStatus ?? "").join(",");
+  if (!sources.length) return null;
+  return <ScreenshotsCard sources={sources} version={version} />;
 }
 
 /** One linked agent on a task's page: its chat link, when it was linked and Unlink; then, for a
