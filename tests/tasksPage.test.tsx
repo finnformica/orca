@@ -347,8 +347,8 @@ describe("the Tasks page", () => {
     const quick = one("task-row-quick", actions)!;
     expect(quick.querySelector('[data-quick-action="addressPr"]')).not.toBeNull();
     expect(quick.compareDocumentPosition(one("task-actions-trigger", actions)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // No PR line: the ⋯ stays beside the status (no PR, no agent: nothing in it to act on).
-    expect(one("task-row-actions", rows()[1]!)!.children).toHaveLength(0);
+    // No PR line: the ⋯ stays beside the status (no PR, no agent: only Close task in it).
+    expect(one("task-actions-trigger", one("task-row-actions", rows()[1]!)!)).toBeDefined();
     expect(one("task-row-quick", rows()[1]!)).toBeUndefined();
     // A task with no worker keeps its shown state.
     expect(one("task-state", rows()[1]!)!.textContent).toBe("Pending");

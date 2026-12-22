@@ -342,6 +342,17 @@ mock.module("@/api", () => ({
       apiFake.tasksData = apiFake.tasksData.map((x) => (x.id === id ? next : x));
       return { task: next };
     },
+    // The bridge's close (server/taskClose.ts): its open PRs close, its cards archive, the task closes.
+    closeTask: async (id: number) => {
+      apiFake.taskCalls.push(["close", { id }]);
+      const t = apiFake.tasksData.find((x) => x.id === id)!;
+      const closedPrs = t.prs.filter((p) => p.state === "OPEN").map((p) => `${p.repo}#${p.number}`);
+      const prs = t.prs.map((p) => (p.state === "OPEN" ? { ...p, state: "CLOSED" } : p));
+      const base = { ...t, status: "done" as const, closed: true, prs, agents: t.agents.map((a) => ({ ...a, archived: true })), updatedAt: Date.now() };
+      const next: TaskView = { ...base, shown: taskShownState(base, prs) };
+      apiFake.tasksData = apiFake.tasksData.map((x) => (x.id === id ? next : x));
+      return { task: next, closedPrs, warnings: [] as string[] };
+    },
     linkTask: async (id: number, body: { agents?: string[]; prs?: string[]; remove?: boolean }) => {
       apiFake.taskCalls.push(["link", { id, ...body }]);
       const t = apiFake.tasksData.find((x) => x.id === id)!;
