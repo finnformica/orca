@@ -25,6 +25,7 @@ describe("phone decisions (pure)", () => {
   test("Enter sends with a keyboard; on a touch screen it is a newline and the button sends", () => {
     const plain = { shiftKey: false, metaKey: false, ctrlKey: false, altKey: false };
     expect(enterSends(plain, false)).toBe(true);
+    expect(enterSends({ ...plain, metaKey: true }, false)).toBe(true); // ⌘+Enter sends too (Slack's rule)
     expect(enterSends({ ...plain, shiftKey: true }, false)).toBe(false);
     expect(enterSends({ ...plain, isComposing: true }, false)).toBe(false);
     expect(enterSends(plain, true)).toBe(false);

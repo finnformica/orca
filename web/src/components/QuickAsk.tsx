@@ -5,8 +5,8 @@
 // orchestrator makes the task and picks the repo, kind and owner, or asks. There are no other fields. Click it, or press A, and the pill MORPHS
 // into a compact box — one surface whose width, height and radius animate (instant under
 // prefers-reduced-motion) — for messages to the orchestrator with no history. The input IS the shared
-// ChatComposer (`variant="quick"`), so @ mentions, attachments, paste, Enter to send / Shift, ⌘ or
-// Ctrl+Enter for a newline and focus behave as in every other box — and so is its toolbar: the
+// ChatComposer (`variant="quick"`), so @ mentions, attachments, paste, Enter or ⌘/Ctrl+Enter to send /
+// Shift+Enter for a newline and focus behave as in every other box — and so is its toolbar: the
 // orchestrator's model picker and context ring (`useOrchestratorState`, the side panel's own source),
 // attach, Send. Only the look differs: no border of its own, the agent icon, the morph. It opens three lines tall and
 // grows with what you type up to a cap. The shape is Linear's / Raycast's

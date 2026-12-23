@@ -1069,21 +1069,22 @@ test("undeliveredQueued: a turn delivers a queued entry only if it started after
   expect(undeliveredQueued(q, null)).toEqual(q);
 });
 
-test("Enter sends; Shift+Enter and ⌘+Enter break the line instead", async () => {
+test("Enter and ⌘+Enter send; Shift+Enter breaks the line instead", async () => {
   await mount(base);
   const textarea = container!.querySelector("textarea")!;
   const type = async (v: string) => act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, v); textarea.dispatchEvent(new Event("input", { bubbles: true })); await flush(); });
   await type("line one");
-  // ⌘+Enter: a newline goes in at the caret, nothing is sent.
-  await act(async () => { textarea.setSelectionRange(8, 8); textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); await flush(); });
-  expect(textarea.value).toBe("line one\n");
-  expect(apiFake.agentLaunches).toEqual([]);
   // Shift+Enter: the textarea's own newline (not prevented), nothing is sent.
   await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })); await flush(); });
   expect(apiFake.agentLaunches).toEqual([]);
-  // Enter alone sends what is there.
-  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await flush(); await flush(); });
+  // ⌘+Enter sends what is there, like Slack.
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); await flush(); await flush(); });
   expect(apiFake.agentLaunches.map((l) => l.prompt.includes("line one"))).toEqual([true]);
+  expect(textarea.value).toBe("");
+  // Enter alone sends too.
+  await type("line two");
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await flush(); await flush(); });
+  expect(apiFake.agentLaunches.some((l) => l.prompt.includes("line two"))).toBe(true);
   expect(textarea.value).toBe("");
 });
 

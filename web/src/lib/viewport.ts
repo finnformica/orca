@@ -39,10 +39,30 @@ export const isCoarse = (): boolean => matches(COARSE_QUERY);
 export const useIsMobile = (): boolean => { const narrow = useNarrow(); const coarse = useCoarse(); return narrow || coarse; };
 export const isMobile = (): boolean => isNarrow() || isCoarse();
 
-/** Enter sends a message only with a keyboard that has a Shift to break the line instead. On a touch
- *  screen the on-screen keyboard's Return inserts a newline and the Send button sends. Pure. */
+/** What Enter does in the chat composer — Slack's rule on a keyboard:
+ *  - Enter and ⌘/Ctrl+Enter send ("send").
+ *  - Shift+Enter breaks the line: on a markdown list line it continues the list, or ends it on an
+ *    empty item ("list"); elsewhere the textarea puts in its own newline ("default").
+ *  - Alt+Enter and any Enter mid-IME composition are left to the textarea ("default").
+ *  On a touch screen the on-screen keyboard's Return is a newline and the Send button sends: Enter
+ *  continues a list line, else is the textarea's newline; ⌘/Ctrl+Enter put a newline in by hand
+ *  ("newline"). `onList`: the caret is on a list line (`listContinuation` gave an edit). Pure. */
+export type EnterAction = "send" | "list" | "newline" | "default";
+export const enterAction = (e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean; isComposing?: boolean }, coarse: boolean, onList: boolean): EnterAction => {
+  if (e.isComposing || e.altKey) return "default";
+  if (coarse) {
+    if (e.shiftKey) return "default";
+    if (e.metaKey || e.ctrlKey) return "newline";
+    return onList ? "list" : "default";
+  }
+  if (e.shiftKey) return onList ? "list" : "default";
+  return "send";
+};
+
+/** Enter (or ⌘/Ctrl+Enter) sends a message: a keyboard, no Shift, no Alt, not mid-composition. On a
+ *  touch screen it never does — the Send button sends. Pure. */
 export const enterSends = (e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean; isComposing?: boolean }, coarse: boolean): boolean =>
-  !coarse && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing;
+  enterAction(e, coarse, false) === "send";
 
 /** How far the visible area must fall short of the layout viewport before it counts as the on-screen
  *  keyboard rather than a toolbar collapsing (Safari's bars move by well under this). */

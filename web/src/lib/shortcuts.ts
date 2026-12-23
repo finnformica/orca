@@ -43,7 +43,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "escape", label: "Close the open overlay", key: "Esc" },
   // Not a global binding (matchShortcut never returns it): the composers' own key, listed so its hint
   // and the ? sheet come from this table like every other.
-  { id: "send", label: "Send a message (Shift+Enter for a new line)", key: "Enter" },
+  { id: "send", label: "Send a message (Shift+Enter for a new line or the next list item)", key: "Enter" },
   { id: "goTasks", label: "Go to Tasks", chord: "G", key: "T", to: "/", group: "Navigation" },
   { id: "goOverview", label: "Go to Overview", chord: "G", key: "O", to: "/overview", group: "Navigation" },
   { id: "goAgents", label: "Go to Agents", chord: "G", key: "A", to: "/agents", group: "Navigation" },
