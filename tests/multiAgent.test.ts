@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { agentCommand, claudeDelta, claudeSteps, codexSteps, cursorSteps, isHeadlessAgentProcess, oneShotCommand, parseClaudeStreamOutput, parseCodexOutput, parseCursorOutput, prDescriptionCommand } from "../server/agent";
+import { agentCommand, ARGV_PROMPT_MAX, promptViaStdin, claudeDelta, claudeSteps, codexSteps, cursorSteps, isHeadlessAgentProcess, oneShotCommand, parseClaudeStreamOutput, parseCodexOutput, parseCursorOutput, prDescriptionCommand } from "../server/agent";
 import { activityLines, attachCommand, handoffPrompt, parseAgentOutcome, providerBinary, withOutcomeContract, type AgentTurn } from "../shared/agent";
 import { apiFake } from "./apiFake";
 import * as store from "@/store";
@@ -101,6 +101,18 @@ describe("provider adapters", () => {
       expect(argv.slice(sep + 1)).toEqual([dash]); // the prompt is the sole positional after it
       expect(argv.indexOf(dash)).toBe(argv.length - 1); // and appears nowhere a parser would read it as a flag
     }
+  });
+
+  test("a claude prompt too large for argv moves to stdin; a small one and other providers keep argv", () => {
+    const big = "- " + "x".repeat(ARGV_PROMPT_MAX);
+    const argv = agentCommand("claude", "/wt/x", big, "c-1");
+    const moved = promptViaStdin(argv);
+    expect(moved.argv).toEqual(argv.slice(0, -2)); // no `--`, no prompt: `claude -p` reads stdin
+    expect(new TextDecoder().decode(moved.stdin)).toBe(big);
+    const small = agentCommand("claude", "/wt/x", "- go", "c-1");
+    expect(promptViaStdin(small)).toEqual({ argv: small });
+    const codex = agentCommand("codex", "/wt/x", big);
+    expect(promptViaStdin(codex)).toEqual({ argv: codex });
   });
 
   test("recognizes new and resumed Cursor runs for recovered status and stopping", () => {
