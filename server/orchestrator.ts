@@ -55,8 +55,8 @@ import { granolaTool } from "./granolaTool";
 import * as policy from "./integrations/policy";
 import { featuresOf, runLimits, runsHere, type OrcaConfig, type RepoConfig } from "./config";
 import {
-  MODEL_LADDER, NO_REPLY_PLACEHOLDER, ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, boardText, briefProblems, continuation, isUserMessage, isWorkerProblem, wakeFromUser, onlyCleanReports,
-  checkLine, handoffRef, joinMessages, ladderStep, mergedPrIsHistory, nextFailStreak, orchStatusText, orchStatusUpdate, verifiedMark, verifiedState, orchestratorPrompt, sessionHint, sweepText, textOrPlaceholder, turnSource, wakeExitReason, wakeProgress, wakeStoppedLine, withAttachments, workerBrief, workerEvent, branchMovedLine, titleFromPrompt,
+  MODEL_LADDER, NO_REPLY_PLACEHOLDER, ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, boardText, briefProblems, continuation, isUserMessage, isWorkerProblem, wakeFromUser,
+  checkLine, handoffRef, joinMessages, ladderStep, mergedPrIsHistory, nextFailStreak, orchStatusText, orchStatusUpdate, verifiedMark, verifiedState, orchestratorPrompt, orchestratorStanding, sessionHint, sweepText, textOrPlaceholder, turnSource, wakeExitReason, wakeProgress, wakeStoppedLine, withAttachments, workerBrief, workerEvent, branchMovedLine, titleFromPrompt,
   hiddenNote, machineText, originQuote, parseHideFor, turnOrigin, type BoardRow, type FailStreak, type MachineReport, type OrchStatus, type VerifiedMark, type WakeExit,
 } from "../web/src/workstream";
 import { activityLines, type AgentTurn, type TurnOrigin } from "../shared/agent";
@@ -82,8 +82,9 @@ import * as integrationRegistry from "./integrations/registry";
 
 // ponytail: constants, not config — promote one to OrcaConfig the first time it needs tuning.
 /** Wakes in a row with no message from you before it stops waking itself. The loop guard: an
- *  orchestrator and a worker can otherwise hand each other work indefinitely while you're away. */
-export const MAX_WAKES = 12;
+ *  orchestrator and a worker can otherwise hand each other work indefinitely while you're away.
+ *  30, not 12, since each report wakes it at once (2026-12-23): a wave of 18 workers is not a loop. */
+export const MAX_WAKES = 30;
 /** `--max-budget-usd` for one wake unless `orchestratorWakeBudgetUsd` says otherwise. Deciding what
  *  to delegate is cheap; a wake that isn't has gone wrong — or its session has grown (see sessionHint). */
 /** `--max-budget-usd` for a wake — ONLY when `orchestratorWakeBudgetUsd` is set. There was a default
@@ -161,6 +162,9 @@ type Blob = {
   wakeMode?: "reflect" | null;
   /** The agent asked for a reflection (`orca memory reflect`); the minute tick starts it when idle. */
   reflectRequested?: number | null;
+  /** The session that last got the standing sections (`orchestratorStanding`), and their hash. A new
+   *  session, a changed text or a compact (null) sends them again. */
+  standing?: { sessionId: string; hash: string } | null;
 };
 /** The model it runs on: its pin, else Opus. Its judgement — what to delegate, how to brief, which
  *  model a task deserves — is what the workers' quality rests on, so it gets a strong model; Fable
@@ -302,6 +306,7 @@ export async function compact(cfg: OrcaConfig, name?: string): Promise<{ runId: 
     const b = await blob(ag);
     if (!b.sessionId) throw new Error("the orchestrator has no session to compact yet");
     if (agent.isRunning(ag.dir)) throw new verbs.BusyError();
+    await patch(ag, { standing: null }); // the summary may drop them: the next wake sends them again
     const { runId } = await agent.launch(ag.dir, ag.dir, "/compact", {
       provider: "claude", resume: b.sessionId, repo: ORCHESTRATOR_REPO, branch: ag.branch,
       instruction: "/compact", action: "compact", queue: false, model: modelOf(cfg, b, ag), source: "human", // your button
@@ -490,18 +495,13 @@ export async function report(cfg: OrcaConfig, text: string, key?: string, name?:
 export async function deliverReport(cfg: OrcaConfig, text: string, key?: string, name?: string): Promise<void> {
   text = secrets.scrub(text); // also a report another instance posted (/api/orchestrator/event)
   const ag = await agentRefOrDefault(name ?? await reportTarget(cfg, text), cfg);
-  // Management by exception. A manager is interrupted for a problem, not for every completion: a
-  // worker that failed, was stopped, or whose commit failed Orca's check wakes the orchestrator now.
-  // A clean finish is queued and delivered when the batch is done — the last of its running
-  // workers finishing — or when the user next speaks, whichever is first; in between, the board
-  // and `orca read` are there whenever it wants to check in.
-  // A scheduled wake is the agent's own alarm: it wakes at once, like a problem.
-  const exception = isWorkerProblem(text) || isScheduledWake(text);
+  // Every report wakes it at once (Finn 2026-12-23). Clean reports used to wait for the last running
+  // worker, so a wave of 18 workers became one wake too large to launch (E2BIG). Only a wake in
+  // flight makes a report wait: it goes with the next wake, when that one ends.
   await serial(ag, async () => {
     const wakes = (await blob(ag)).wakes ?? 0;
-    const othersRunning = !exception && await workersRunning(cfg, key);
     // Held, not dropped: a paused orchestrator hears about it with your next message.
-    if (agent.isRunning(ag.dir) || wakes >= MAX_WAKES || othersRunning) return void (await enqueue(ag, text));
+    if (agent.isRunning(ag.dir) || wakes >= MAX_WAKES) return void (await enqueue(ag, text));
     await patch(ag, { wakes: wakes + 1 });
     await wake(cfg, ag, [text]);
   });
@@ -613,10 +613,6 @@ async function drain(cfg: OrcaConfig, ag: AgentRef): Promise<void> {
   const wakes = (await blob(ag)).wakes ?? 0;
   const human = pending.some((m) => isUserMessage(m.instruction));
   if (!human && wakes >= MAX_WAKES) return; // paused
-  // The same rule as for a fresh report: clean reports that piled up while it worked wait for the
-  // batch too. Without this, its own exit re-delivered them one wake at a time — every report
-  // still interrupted it, just a turn later.
-  if (onlyCleanReports(pending.map((m) => m.instruction)) && await workersRunning(cfg)) return;
   await patch(ag, { wakes: human ? 0 : wakes + 1 });
   // A user message goes first (shared/yield.ts): its grant group (yours, `full`) wakes now, ahead of
   // an older outside sender's group. Else the oldest message's grant group. The rest wait for the
@@ -659,8 +655,12 @@ async function wake(cfg: OrcaConfig, ag: AgentRef, fresh: string[], grant?: Gran
     // until the user moves them into memory.
     const fired = messages.filter(isScheduledWake).map(parseScheduledWake).filter((f) => f !== undefined);
     const memoryText = await memory.forPrompt(ag.name, messages.filter((m) => !isScheduledWake(m)), { fired, notice: b.notesMoveNotice ?? undefined });
+    // The standing sections go only when this session lacks them or their text changed.
+    const standingInput = { notes: b.notes, notesMoved: Boolean(b.notesMigratedAt), shell, verbs: ag.def.tools.verbs, ...(ag.name === CHIEF ? {} : { agent: { name: ag.name, displayName: ag.def.displayName } }) };
+    const standingHash = String(Bun.hash(orchestratorStanding(standingInput)));
+    const standing = !next.resume || b.standing?.sessionId !== next.resume || b.standing.hash !== standingHash;
     const prompt = orchestratorPrompt({
-      fresh: !next.resume, notes: b.notes, notesMoved: Boolean(b.notesMigratedAt), memory: memoryText,
+      fresh: !next.resume, standing, notes: b.notes, notesMoved: Boolean(b.notesMigratedAt), memory: memoryText,
       board: boardText(await board(cfg)), messages, ids: claimed.map((m) => m.id), shell, cutOff: b.cutOff, cutOffProgress: b.cutOffProgress,
       // Its row's role and verbs (server/agents.ts), read for this wake: an edit applies at once.
       ...(ag.def.role ? { role: ag.def.role } : {}), verbs: ag.def.tools.verbs,
@@ -688,7 +688,7 @@ async function wake(cfg: OrcaConfig, ag: AgentRef, fresh: string[], grant?: Gran
         ORCA_AGENT: ag.name,
       },
     });
-    await patch(ag, { sessionId: receipt.sessionId, handling: { runId: receipt.runId, instance: db.instanceName(), messages, ids: claimed.map((m) => m.id) }, cutOff: null, cutOffProgress: null, notesMoveNotice: null });
+    await patch(ag, { sessionId: receipt.sessionId, standing: { sessionId: receipt.sessionId, hash: standingHash }, handling: { runId: receipt.runId, instance: db.instanceName(), messages, ids: claimed.map((m) => m.id) }, cutOff: null, cutOffProgress: null, notesMoveNotice: null });
   } catch (e) {
     // The messages were claimed off the queue; a launch that never happened must not eat them.
     for (const m of claimed) await enqueue(ag, m.instruction, m.attachments, m.grant, m.replyTo).catch(() => {}); // the fresh ones too: they are rows now
