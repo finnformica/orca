@@ -547,7 +547,7 @@ bar has the orchestrator instead) MORPHS (one surface: width, height, radius; in
 motion) into a box for messages to the orchestrator with no history — "Ask the orchestrator...", a
 textarea three lines tall that grows to a cap (a JS fallback where `field-sizing` is unsupported), no ✕. Its input
 IS the shared `ChatComposer` (`variant="quick"`, never a fork), so the `@` PR picker, attachments,
-paste, Enter sends / Shift, ⌘ or Ctrl+Enter breaks the line and focus are the chat composer's; the
+paste, Enter or ⌘/Ctrl+Enter sends / Shift+Enter breaks the line and focus are the chat composer's; the
 picker is portaled out of the surface's `overflow-hidden`. A pointerdown outside the box closes it like
 Esc (the draft is kept) — not one in the box, in the `@` picker or a Radix popover, nor while "Sent"
 shows. The agent icon sits top left with the text
@@ -876,10 +876,12 @@ opened from the card's terminal button, rendering `ChatPanel` (`web/src/views/Ch
 whole conversation from `GET /api/turns` in the orchestrator's chat styling (your messages as bubbles,
 the agent's reply under its provider's name), plus the follow-up `ChatComposer` to send the next
 message. Every `ChatComposer` has the **`@` PR picker** (`prTrigger`: `@` at the start or after a
-space/bracket lists the board's polled PRs; a pick inserts `#123`, or `repo#123`). Enter on a
-markdown list line (`- `, `* `, `1. `, `- [ ] `) starts the next item with the same marker and
-indent, and Enter on an empty item removes the marker (`listContinuation`); there it does not send,
-but ⌘/Ctrl+Enter does. It opened on `#`
+space/bracket lists the board's polled PRs; a pick inserts `#123`, or `repo#123`). **Enter
+keys are Slack's** (`enterAction` in `lib/viewport.ts`, Finn 2026-12-23): Enter and ⌘/Ctrl+Enter
+send; Shift+Enter breaks the line, and on a markdown list line (`- `, `* `, `1. `, `- [ ] `) it
+starts the next item with the same marker and indent, and on an empty item removes the marker
+(`listContinuation`). Alt+Enter and IME composition are the textarea's. A touch screen keeps Enter
+as a newline (a list line continues) and the Send button sends. It opened on `#`
 until Finn asked for `@`; `#` now opens nothing. A `/` at a line start or after whitespace, anywhere in the text,
 opens the **`/` command menu** (`slashTrigger`; never inside a word, path or URL; a pick takes out
 only the `/query` token): the registry is `SLASH_COMMANDS` in `workstream.ts`

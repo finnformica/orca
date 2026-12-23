@@ -16,7 +16,7 @@ import { clearDraft, draftFiles, loadDraft, saveDraft } from "@/lib/composerDraf
 import { joinPrefill } from "@/lib/palette";
 import { endTypeahead } from "@/lib/orchestratorOpen";
 import type { OrchestratorPrefill } from "@/lib/atoms";
-import { enterSends, isCoarse, isMobile, keepComposerFocus } from "@/lib/viewport";
+import { enterAction, isCoarse, isMobile, keepComposerFocus } from "@/lib/viewport";
 import { Textarea } from "@/components/ui/textarea";
 import { appendTranscript, MAX_RECORD_MS, recordClock, useVoiceRecorder } from "@/lib/voice";
 import { notifyLocal } from "@/lib/notificationStore";
@@ -56,8 +56,8 @@ function visualRowFlags(el: HTMLTextAreaElement, key: string): { firstVisualRow?
 // The one chat input, shared by the new-draft box, the follow-up box and the quick-ask box. A single bordered
 // "chatbox" (à la Claude/ChatGPT) wrapping image thumbnails, the textarea, and a bottom toolbar
 // with the repo selector (via `leading`) on the left and an icon send button on the right.
-// Accepts files of any type by paste, drag-drop, or the paperclip picker; Enter sends; Shift/⌘/Ctrl+Enter breaks the line.
-// Enter on a markdown list line continues the list (listContinuation); Enter on an empty item ends it.
+// Accepts files of any type by paste, drag-drop, or the paperclip picker; Enter and ⌘/Ctrl+Enter send (Slack's rule).
+// Shift+Enter breaks the line; on a markdown list line it continues the list (listContinuation) and on an empty item ends it.
 // On a touch screen Enter breaks the line (a phone keyboard has no Shift+Enter) and the button sends.
 // Owns its own text + attachments; with a `persistKey` it survives page reloads (localStorage).
 // `variant="quick"` is the same input dressed as the quick-ask box (components/QuickAsk): no border of
@@ -511,14 +511,16 @@ export function ChatComposer({
       // preventDefault also keeps a host <dialog> from closing on this Escape.
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setDismissedAt(trig!.start); return; }
     }
-    // Enter on a markdown list line continues the list (or ends it on an empty item) instead of
-    // sending, on every device; there ⌘/Ctrl+Enter sends where Enter would. Never mid-IME composition.
-    if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+    // Slack's rule (lib/viewport's enterAction): Enter and ⌘/Ctrl+Enter send; Shift+Enter breaks the
+    // line, and on a markdown list line it continues the list (or ends it on an empty item). Alt+Enter
+    // and IME composition are left to the textarea. A touch screen keeps Enter as a newline (a list
+    // line continues) and the Send button sends.
+    if (e.key === "Enter") {
       const el = e.currentTarget as HTMLTextAreaElement;
       const list = listContinuation(el.value, el.selectionStart, el.selectionEnd);
-      if (list && (e.metaKey || e.ctrlKey)) {
-        if (!isCoarse()) { e.preventDefault(); void submit(); return; }
-      } else if (list) {
+      const action = enterAction({ shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, isComposing: e.nativeEvent.isComposing || e.keyCode === 229 }, isCoarse(), !!list);
+      if (action === "send") { e.preventDefault(); void submit(); return; }
+      if (action === "list" && list) {
         e.preventDefault();
         pendingCaret.current = list.caret;
         pendingScroll.current = true;
@@ -526,17 +528,12 @@ export function ChatComposer({
         setCaret(list.caret);
         return;
       }
-    }
-    // Enter sends, like a chat; Shift/⌘/Ctrl+Enter breaks the line. (It was ⌘+Enter to send.) A
-    // textarea inserts the newline for Shift on its own; ⌘/Ctrl need it put in by hand. On a touch
-    // screen Enter is left to the textarea (a newline) — see lib/viewport's enterSends.
-    if (e.key === "Enter" && enterSends({ shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, isComposing: e.nativeEvent.isComposing }, isCoarse())) { e.preventDefault(); void submit(); return; }
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      const el = e.currentTarget as HTMLTextAreaElement;
-      el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end");
-      setValue(el.value);
-      return;
+      if (action === "newline") {
+        e.preventDefault();
+        el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end");
+        setValue(el.value);
+        return;
+      }
     }
     // ↑/↓ walk the messages you sent here. A recalled message goes in whole with the caret at its END,
     // so on a multi-line one a further ↑ first climbs its lines (the first-line rule) before reaching
