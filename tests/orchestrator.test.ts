@@ -338,8 +338,8 @@ test("O3b: a message to a busy orchestrator is queued at once, even while a slow
   wire();
   await writeFile(hold, "");
   expect(await orchestrator.message(cfg(), "first")).toEqual({ status: "running" });
-  // A clean worker report reads the board (workersRunning → board → GitHub) inside the chain. With
-  // GitHub slow, that read holds the chain — and the message used to wait behind it in "sending…".
+  // A clean worker report once read the board (workersRunning → board → GitHub) inside the chain.
+  // With GitHub slow, the message waited behind it in "sending…". A report no longer reads it.
   const ghHold = join(state, "gh-hold");
   await writeFile(ghHold, "");
   process.env.ORCA_FAKE_GH_HOLD = ghHold;
@@ -350,7 +350,7 @@ test("O3b: a message to a busy orchestrator is queued at once, even while a slow
     const answer = await Promise.race([orchestrator.message(cfg(), "second"), Bun.sleep(2_000).then(() => "still sending")]);
     expect(answer).toEqual({ status: "queued" });
     expect(performance.now() - before).toBeLessThan(1_000);
-    expect((await orchQueue()).map((m) => m.instruction)).toEqual(["second"]); // on the queue already
+    expect((await orchQueue()).map((m) => m.instruction.split("\n")[0])).toEqual(['[worker finished] r/a "A" — done', "second"]); // both on the queue already
     await rm(ghHold);
     await report;
   } finally {
@@ -361,7 +361,6 @@ test("O3b: a message to a busy orchestrator is queued at once, even while a slow
   // Delivered exactly once, in order, in the one wake that follows.
   const turns = await settled(orchTurns, 2);
   expect(turns).toHaveLength(2);
-  expect(splitMessages(turns[1]!.instruction!)[0]).toBe("second");
   expect(splitMessages(turns[1]!.instruction!).filter((m) => m === "second")).toHaveLength(1);
   expect(await orchQueue()).toEqual([]);
   expect((await orchBlob()).wakes).toBe(0); // the reset still ran, off the reply's path
@@ -1078,7 +1077,7 @@ test("O22: orca status keeps a short per-workstream record on its enrichment, an
   await orchestrator.message(cfg(), "where are we?");
   const turns = await settled(orchTurns, 2);
   expect(turns[1]!.prompt).toContain("status: plan: Cache first, then the eviction policy; merge: small");
-  expect(turns[1]!.prompt).toContain("orca status --repo <repo> --branch <branch>");
+  expect(turns[0]!.prompt).toContain("orca status --repo <repo> --branch <branch>"); // the command reference: once a session
 
   expect(await orchestrator.tool(cfg(), "status", { ...at, clear: "" })).toBe(`Cleared the status of r/${branch}.`);
   expect((await db.enrichment("r"))[branch]).not.toHaveProperty("orchStatus");
