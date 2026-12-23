@@ -24,7 +24,7 @@ import { parseConfigDocument, type OrcaConfig } from "../server/config";
 import type { AgentTurn } from "../shared/agent";
 import { ORCA_EVENT_MARKER, orcaEventText } from "../shared/integrations";
 import {
-  KEEP_PR_TEXT_IN_SYNC, MESSAGE_BREAK, ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, WORKER_EVENT_MARKER, boardText, continuation, isUserMessage, isWorkerProblem, wakeFromUser, ladderStep, nextFailStreak, onlyCleanReports, orchestratorStatus, sessionHint, splitMessages, wakeExitReason,
+  KEEP_PR_TEXT_IN_SYNC, MESSAGE_BREAK, ORCHESTRATOR_BRANCH, ORCHESTRATOR_REPO, WORKER_EVENT_MARKER, boardText, continuation, isUserMessage, isWorkerProblem, wakeFromUser, ladderStep, nextFailStreak, STANDING_UNCHANGED, orchestratorStatus, sessionHint, splitMessages, wakeExitReason,
   wakeProgress, wakeStoppedLine, workerEvent,
 } from "../web/src/workstream";
 import { installFakeGh, makeScratchRepo, setPrListFixture, setViewFixture } from "./helpers";
@@ -232,14 +232,14 @@ test("O10: orchestratorShell: false keeps it to orca, reading, the web and subag
   expect(parseConfigDocument(doc(undefined)).config?.orchestratorShell).toBeUndefined();
 });
 
-test("O17: a clean finish waits for the batch (or the user); a failure wakes it at once", async () => {
+test("O17: every worker report wakes it at once, even while other workers still run", async () => {
+  // 2026-12-23: clean reports waited for the last running worker; a wave of 18 became one wake too
+  // large to launch (E2BIG). Now only a wake in flight makes a report wait.
   wire();
-  const finished = (branch: string, status: "done" | "error", check?: boolean): agent.RunFinished => ({
+  const finished = (branch: string, status: "done" | "error"): agent.RunFinished => ({
     key: `/wt/${branch}`, cwd: `/wt/${branch}`, runId: `run-${branch}`, status, result: status === "done" ? "## Outcome\nDone." : "boom", continued: false,
     options: { repo: "r", branch }, exit: { code: 0, timedOut: false, budgetReached: false, stderr: "" },
-    check: check === undefined ? undefined : { command: "bun run check", ok: check, exitCode: check ? 0 : 1, output: "", durationMs: 1 },
   });
-  // (not `settled`: a worker is deliberately still running here — wait on the orchestrator alone)
   const orchSettled = async (n: number) => {
     for (let i = 0; i < 400; i++) {
       const turns = await orchTurns();
@@ -248,59 +248,37 @@ test("O17: a clean finish waits for the batch (or the user); a failure wakes it 
     }
     throw new Error(`orchestrator never settled at ${n}`);
   };
-  for (const b of ["a", "b", "c"]) await db.patchEnrichment("r", b, { orchestrated: true, title: b.toUpperCase() });
+  for (const b of ["a", "c"]) await db.patchEnrichment("r", b, { orchestrated: true, title: b.toUpperCase() });
   await writeFile(holdWorkers, "");
   await orchestrator.tool(cfg(), "spawn", brief); // one worker genuinely running
-  // A clean finish while another worker runs: a report on the queue, no wake.
   await orchestrator.onRunFinished(cfg(), finished("a", "done"));
-  expect(await orchTurns()).toEqual([]);
-  expect((await db.queuedMessages(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH)).map((m) => m.instruction.split("\n")[0])).toEqual(['[worker finished] r/a "A" — done']);
-  // A failed check is an exception: woken now, and the held report rides along.
-  await orchestrator.onRunFinished(cfg(), finished("b", "done", false));
-  const [wake] = await orchSettled(1);
-  expect(wake!.instruction).toContain('[worker finished] r/a "A" — done');
-  expect(wake!.instruction).toContain('[worker finished] r/b "B" — done\nOrca\'s check `bun run check` FAILED');
-  // Another clean finish while the spawned worker still runs: held again…
+  const [first] = await orchSettled(1);
+  expect(first!.instruction!.split("\n")[0]).toBe('[worker finished] r/a "A" — done');
   await orchestrator.onRunFinished(cfg(), finished("c", "done"));
-  expect(await orchTurns()).toHaveLength(1);
-  // …until the last running worker finishes, which delivers both in ONE wake.
+  const turns = await orchSettled(2);
+  expect(turns[1]!.instruction!.split("\n")[0]).toBe('[worker finished] r/c "C" — done');
+  expect(await db.queuedMessages(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH)).toEqual([]);
   await rm(holdWorkers);
-  const turns = await settled(orchTurns, 2);
-  expect(splitMessages(turns[1]!.instruction!).map((p) => p.split("\n")[0])).toEqual([
-    '[worker finished] r/c "C" — done',
-    expect.stringMatching(/^\[worker finished\] r\/orca\/add-cache-\w+ "Add cache" — done$/),
-  ]);
 });
 
-test("O18: clean reports that queued while it worked also wait for the batch; a problem among them does not", async () => {
+test("O18: reports that queued while it worked go with the next wake when it ends, worker or no worker", async () => {
   wire();
   const finished = (branch: string, status: "done" | "error"): agent.RunFinished => ({
     key: `/wt/${branch}`, cwd: `/wt/${branch}`, runId: `run-${branch}`, status, result: status === "done" ? "## Outcome\nDone." : "boom", continued: false,
     options: { repo: "r", branch }, exit: { code: 0, timedOut: false, budgetReached: false, stderr: "" },
   });
-  const orchIdle = async () => { for (let i = 0; i < 400 && agent.isRunning(orchestrator.dir()); i++) await new Promise((r) => setTimeout(r, 25)); };
   for (const b of ["a", "b"]) await db.patchEnrichment("r", b, { orchestrated: true, title: b.toUpperCase() });
   await writeFile(holdWorkers, "");
   await orchestrator.tool(cfg(), "spawn", brief); // a worker that keeps running
   await writeFile(hold, "");
   await orchestrator.message(cfg(), "hello"); // the orchestrator is busy…
-  await orchestrator.onRunFinished(cfg(), finished("a", "done")); // …so this report queues
-  await rm(hold);
-  await orchIdle();
-  await new Promise((r) => setTimeout(r, 300));
-  // Its exit drained nothing: a clean report waits while a worker still runs.
-  expect(await orchTurns()).toHaveLength(1);
-  expect(await db.queuedMessages(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH)).toHaveLength(1);
-  // Your next message delivers the held report with it; a problem that queues meanwhile is drained
-  // on its own as soon as that wake ends, worker or no worker.
-  await writeFile(hold, "");
-  await orchestrator.message(cfg(), "status?");
+  await orchestrator.onRunFinished(cfg(), finished("a", "done")); // …so these queue
   await orchestrator.onRunFinished(cfg(), finished("b", "error"));
+  expect(await db.queuedMessages(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH)).toHaveLength(2);
   await rm(hold);
-  await orchIdle();
-  const turns = await (async () => { for (let i = 0; i < 400; i++) { const t = await orchTurns(); if (t.length >= 3 && t.every((x) => x.finishedAt)) return t; await new Promise((r) => setTimeout(r, 25)); } throw new Error("no third wake"); })();
-  expect(splitMessages(turns[1]!.instruction!).map((p) => p.split("\n")[0])).toEqual(['[worker finished] r/a "A" — done', "status?"]);
-  expect(turns[2]!.instruction!.split("\n\n").map((p) => p.split("\n")[0])).toEqual(['[worker finished] r/b "B" — error']);
+  const turns = await (async () => { for (let i = 0; i < 400; i++) { const t = await orchTurns(); if (t.length >= 2 && t.every((x) => x.finishedAt)) return t; await new Promise((r) => setTimeout(r, 25)); } throw new Error("no second wake"); })();
+  expect(splitMessages(turns[1]!.instruction!).map((p) => p.split("\n")[0])).toEqual(['[worker finished] r/a "A" — done', '[worker finished] r/b "B" — error']);
+  expect(await db.queuedMessages(ORCHESTRATOR_REPO, ORCHESTRATOR_BRANCH)).toEqual([]);
   await rm(holdWorkers);
 });
 
@@ -343,13 +321,17 @@ test("O3: messages that arrive mid-run are queued and drained as ONE resumed wak
   const idle = await orchestrator.status(cfg());
   expect(idle.startedAt).toBeUndefined();
   expect(idle.queued).toBe(0);
-  // Rung 1 of the ladder: the same session, so the role is not repeated — but notes and board are.
+  // Rung 1 of the ladder: the same session, so the role is not repeated, and neither are the standing
+  // sections (commands, models, rules, notes) it already has. A fresh board goes every wake.
   expect((await launches())[1]).toContain(`--resume ${turns[0]!.sessionId}`);
   expect(turns[1]!.prompt).not.toContain("You are Orca's orchestrator");
   expect(turns[1]!.prompt).toContain("## Board\n(no workstreams)");
-  expect(turns[1]!.prompt).toContain("## Models\n`spawn` requires --model."); // the model rule rides every wake, resumed or not
-  expect(turns[1]!.prompt).toContain("## Commands\n  orca board"); // and so does the command reference — a resumed session learns new verbs
-  expect(turns[1]!.prompt).toContain("orca move --repo <repo> --branch <branch> --to <instance>");
+  expect(turns[0]!.prompt).toContain("## Models\n`spawn` requires --model.");
+  expect(turns[0]!.prompt).toContain("## Commands\n  orca board");
+  expect(turns[0]!.prompt).toContain("orca move --repo <repo> --branch <branch> --to <instance>");
+  expect(turns[1]!.prompt).toContain(STANDING_UNCHANGED);
+  expect(turns[1]!.prompt).not.toContain("## Commands");
+  expect(turns[1]!.prompt.length).toBeLessThan(turns[0]!.prompt.length / 2);
 });
 
 test("O3b: a message to a busy orchestrator is queued at once, even while a slow job holds the delivery chain", async () => {
@@ -420,7 +402,30 @@ test("O4: the wake cap pauses self-waking; your next message resumes it with wha
   expect((await orchestrator.status(cfg())).paused).toBe(false);
 });
 
-test("O5: notes ride every wake, and a session at 80% context is reset onto them", async () => {
+test("O5b: the standing sections go again only when their text changes or after a compact", async () => {
+  wire();
+  const wakeFor = async (text: string) => {
+    await orchestrator.message(cfg(), text);
+    for (let i = 0; i < 400; i++) {
+      const t = (await orchTurns()).find((x) => x.instruction === text);
+      if (t?.finishedAt && !agent.isRunning(orchestrator.dir())) return t;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`no wake for ${text}`);
+  };
+  expect((await wakeFor("one")).prompt).toContain("## Commands");
+  expect((await wakeFor("two")).prompt).toContain(STANDING_UNCHANGED); // the same session has them
+  await orchestrator.tool(cfg(), "notes", { _: ["set", "New plan."] });
+  const three = await wakeFor("three");
+  expect(three.prompt).toContain("## Your notes\nNew plan."); // changed text: sent again, in full
+  expect(three.prompt).toContain("## Commands");
+  expect((await wakeFor("four")).prompt).toContain(STANDING_UNCHANGED);
+  await orchestrator.compact(cfg()); // the summary may drop them
+  for (let i = 0; i < 400 && (agent.isRunning(orchestrator.dir()) || !(await orchTurns()).find((x) => x.instruction === "/compact")?.finishedAt); i++) await new Promise((r) => setTimeout(r, 25));
+  expect((await wakeFor("five")).prompt).toContain("## Commands");
+});
+
+test("O5: notes go to every new session, and a session at 80% context is reset onto them", async () => {
   wire();
   expect(await orchestrator.tool(cfg(), "notes")).toBe("(empty)");
   expect(await orchestrator.tool(cfg(), "notes", { _: ["set", "Plan: ship the cache.", "User prefers small PRs."] })).toBe("Notes saved.");
@@ -746,10 +751,6 @@ test("O8: the ladder decision and the orchestrator's views are pure", () => {
   const failedCheck = workerEvent({ repo: "r", branch: "b", runId: "x", status: "done", response: "ok", check: { command: "bun run check", ok: false, exitCode: 1, output: "x", durationMs: 1 } });
   const passedCheck = workerEvent({ repo: "r", branch: "b", runId: "x", status: "done", response: "ok", check: { command: "bun run check", ok: true, exitCode: 0, output: "", durationMs: 1 } });
   expect([clean, failedRun, failedCheck, passedCheck].map(isWorkerProblem)).toEqual([false, true, true, false]);
-  expect(onlyCleanReports([clean, passedCheck])).toBe(true);
-  expect(onlyCleanReports([clean, failedRun])).toBe(false);
-  expect(onlyCleanReports([clean, "what is running?"])).toBe(false);
-  expect(onlyCleanReports([])).toBe(false);
 
   expect(boardText([])).toBe("(no workstreams)");
   expect(boardText([{

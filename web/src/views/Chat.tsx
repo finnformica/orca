@@ -458,12 +458,12 @@ function MessageActions({ text, onQuote, className }: { text: string; onQuote?: 
 /** An instruction typed while the agent was working. It hasn't been sent yet — shown so it's visibly
  *  waiting rather than silently in limbo, and cancellable while it still is. */
 function Queued({ message, onCancel }: { message: QueuedMessage; onCancel: () => void }) {
-  // A worker report waiting for the batch (or your next message) is a system line, like a delivered one.
+  // A worker report waiting for the wake in flight to end is a system line, like a delivered one.
   if (isWorkerEvent(message.instruction)) {
     return (
       <div className="mb-1 text-neutral-500" data-slot="worker-report-held">
         ⚙ {message.instruction.split("\n")[0]!.slice(WORKER_EVENT_MARKER.length).trim()}
-        <span className="ml-2 text-[10px] tracking-widest uppercase">held for the batch</span>
+        <span className="ml-2 text-[10px] tracking-widest uppercase">queued</span>
       </div>
     );
   }

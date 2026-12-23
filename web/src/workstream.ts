@@ -1481,9 +1481,6 @@ export function originQuote(origin: TurnOrigin, messages: OriginMessage[]): stri
   const skipped = originSkippedText(origin);
   return [head, ...body, ...(skipped ? [">", `> (${skipped})`] : [])].join("\n");
 }
-/** Reports that may wait: every part is a clean worker report. */
-export const onlyCleanReports = (messages: string[]): boolean =>
-  messages.length > 0 && messages.every((m) => isWorkerEvent(m) && !isWorkerProblem(m));
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** The `orca-shot` PNGs a worker's reply names, each with its line's label (`before`, `after`) —
@@ -2349,26 +2346,26 @@ function cutOffProgressSection(progress: string | undefined): string[] {
 }
 
 /** The orchestrator's prompt for one wake. The role goes in only when the session starts (or
- *  restarts after a context reset); the notes and a fresh board go in EVERY time, because they are
- *  what makes the session disposable — everything it needs to carry on is outside its context. */
+ *  restarts after a context reset); a fresh board goes in EVERY time, and the notes with the other
+ *  standing sections whenever the session lacks them — so the session stays disposable. */
 /** A named agent other than the Chief of Staff (docs/design/named-agents-and-memory.md §7.1 step 4):
  *  its name and display name. Its role and verbs are `role` / `verbs`, as for the Chief of Staff. */
 export type PromptAgent = { name: string; displayName: string };
 
-/** `role` and `verbs` are the agent's row (server/agents.ts): the role text goes in when a session
- *  starts, the verbs choose the `## Commands` list. Absent `verbs` = every verb. */
-export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs?: "all" | readonly string[]; notes?: string; notesMoved?: boolean; memory?: string; board: string; messages: string[]; ids?: number[]; shell?: boolean; cutOff?: string; cutOffProgress?: string; agent?: PromptAgent }): string {
-  const human = input.messages.filter(isUserMessage), reports = input.messages.filter(isWorkerEvent);
-  // The ids of the user's messages (`ids[i]` is `messages[i]`'s row), for `--source <id>`.
-  const humanIds = input.ids ? input.messages.flatMap((m, i) => (isUserMessage(m) && !integrationMessage(m) && input.ids![i] !== undefined ? [input.ids![i]!] : [])) : [];
-  const events = input.messages.filter((m) => !isWorkerEvent(m) && isOrcaEvent(m));
-  const fromAgents = input.messages.filter(isAgentMessage);
+type StandingInput = { verbs?: "all" | readonly string[]; notes?: string; notesMoved?: boolean; shell?: boolean; agent?: PromptAgent };
+
+/** The line a wake carries instead of the standing sections when the session already has them. */
+export const STANDING_UNCHANGED = "## Access, Commands, rules and notes\nUnchanged since they were last sent in this session. Use them as they were.";
+
+/** The sections that rarely change between wakes: access, commands, models, tasks, writing rules,
+ *  notes. About 90 KB with long notes. A wake sends them only when the session does not have them
+ *  yet, or when their text changed (server/orchestrator.ts `wake` compares a hash). Every other
+ *  wake carries `STANDING_UNCHANGED`. Re-sending them each wake filled the context and, with a
+ *  batch of reports, made a prompt too large to launch (E2BIG, 2026-12-23). */
+export function orchestratorStanding(input: StandingInput): string {
   const named = input.agent;
   const chief = !named;
   return [
-    // The role is the row's text; an empty row role still names who it is.
-    ...(input.fresh ? [input.role?.trim() || `You are Orca's ${named?.displayName ?? "Chief of Staff"}.`, ""] : []),
-    // Every wake, not just the first: the setting can change under a session that is being resumed.
     "## Access",
     input.shell
       ? "Everything Claude Code has in a terminal: shell, files, web, subagents, MCP. Use it the way a manager uses their own hands — find things out, read and digest, run and inspect, fix the machine (a missing toolchain version, a preview that won't start), draft and send messages. Code changes to a repo are the one thing that goes to a workstream: a worker owns its branch, and an edit you make in a worktree is an edit it doesn't know about. Ask before anything destructive or hard to undo."
@@ -2397,6 +2394,22 @@ export function orchestratorPrompt(input: { fresh: boolean; role?: string; verbs
     // The notes until the user moves them into memory (server/memory.ts migrateNotes); then memory alone.
     // Only the Chief of Staff has notes: they are the orchestrator's.
     ...(input.notesMoved || !chief ? [] : ["", "## Your notes", input.notes?.trim() || "(empty)"]),
+  ].join("\n");
+}
+
+/** `role` and `verbs` are the agent's row (server/agents.ts): the role text goes in when a session
+ *  starts, the verbs choose the `## Commands` list. Absent `verbs` = every verb. `standing: false`
+ *  leaves out `orchestratorStanding` (the session has it already). */
+export function orchestratorPrompt(input: StandingInput & { fresh: boolean; standing?: boolean; role?: string; memory?: string; board: string; messages: string[]; ids?: number[]; cutOff?: string; cutOffProgress?: string }): string {
+  const human = input.messages.filter(isUserMessage), reports = input.messages.filter(isWorkerEvent);
+  // The ids of the user's messages (`ids[i]` is `messages[i]`'s row), for `--source <id>`.
+  const humanIds = input.ids ? input.messages.flatMap((m, i) => (isUserMessage(m) && !integrationMessage(m) && input.ids![i] !== undefined ? [input.ids![i]!] : [])) : [];
+  const events = input.messages.filter((m) => !isWorkerEvent(m) && isOrcaEvent(m));
+  const fromAgents = input.messages.filter(isAgentMessage);
+  return [
+    // The role is the row's text; an empty row role still names who it is.
+    ...(input.fresh ? [input.role?.trim() || `You are Orca's ${input.agent?.displayName ?? "Chief of Staff"}.`, ""] : []),
+    input.standing === false ? STANDING_UNCHANGED : orchestratorStanding(input),
     "", "## Board", input.board,
     ...(input.memory ? ["", input.memory] : []),
     // The wake before this one died mid-turn: say so, or the user has to ask why it went quiet.
