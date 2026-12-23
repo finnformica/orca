@@ -847,6 +847,19 @@ export function agentCommand(provider: AgentProvider, cwd: string, prompt: strin
   return ["claude", "-p", ...perms, ...(deny.length ? ["--disallowedTools", deny.join(",")] : []), ...(mcp ? mcpArgs(mcp) : []), ...m, ...(maxBudgetUsd ? ["--max-budget-usd", String(maxBudgetUsd)] : []), ...(resume ? ["--resume", resume] : ["--session-id", sessionId ?? crypto.randomUUID()]), "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--", prompt];
 }
 
+/** Linux refuses ONE argv string over 128 KB (MAX_ARG_STRLEN) with `E2BIG: argument list too long`.
+ * An orchestrator wake carrying a batch of worker reports passed it (2026-12-23), and each retry of
+ * the wake failed the same way. A claude prompt over `ARGV_PROMPT_MAX` goes on stdin instead:
+ * `claude -p` with no positional reads it there (checked with a 200 KB prompt that starts with `-`).
+ * A small prompt keeps argv, so nothing else changes. */
+// ponytail: claude only; codex (`exec -`) and cursor take worker prompts, far under the limit.
+export const ARGV_PROMPT_MAX = 64 * 1024;
+export function promptViaStdin(argv: string[]): { argv: string[]; stdin?: Uint8Array } {
+  const prompt = argv.at(-1) ?? "";
+  if (argv[0] !== "claude" || argv.at(-2) !== "--" || Buffer.byteLength(prompt) <= ARGV_PROMPT_MAX) return { argv };
+  return { argv: argv.slice(0, -2), stdin: new TextEncoder().encode(prompt) };
+}
+
 // Launches between their call and their return, by key: a Stop pressed while a run is still
 // starting (its prompt resolving, its turn being written) waits here, then stops the run it started.
 const starting = new Map<string, Promise<void>>();
@@ -918,17 +931,18 @@ async function launchRun(key: string, cwd: string, prompt: string, options: Laun
   }
   // The slices' `oom` counters before the run, so its exit can name the limit that killed it.
   const oomBefore = scoped ? cgroup.oomCounters() : {};
+  const command = promptViaStdin(agentCommand(provider, cwd, effectivePrompt, options.resume, sessionId, options.model, options.permissionMode, options.maxBudgetUsd, options.allowedTools,
+    options.permissionMode === "scoped" ? scopedRulesHere(cwd, options.scope) : undefined, mcpLockdown(cwd, options.mcpAllow),
+    provider === "claude" ? yieldHookCommand(runId) : undefined));
   const proc = Bun.spawn(
     cgroup.scopedCommand(
-      agentCommand(provider, cwd, effectivePrompt, options.resume, sessionId, options.model, options.permissionMode, options.maxBudgetUsd, options.allowedTools,
-        options.permissionMode === "scoped" ? scopedRulesHere(cwd, options.scope) : undefined, mcpLockdown(cwd, options.mcpAllow),
-        provider === "claude" ? yieldHookCommand(runId) : undefined),
+      command.argv,
       // A positive OOM score scoped or not: the bridge's -500 must not pass to its agents.
       { available: scoped, memoryMaxGb, cpuWeight, unit: scopeUnit, slice: cgroup.AGENTS_SLICE, oomScoreAdj: linux ? cgroup.oomScoreAdj() : undefined },
     ),
     // ORCA_RUN_ID / ORCA_REPO / ORCA_BRANCH: `orca-run` (server/heavy.ts) ties its slot to this run.
     // HYDRA_QUIET=0: hydra names the login it picked on stderr (hydraLogin), for a usage-limit retry.
-    { cwd, env: { ...agentEnv(githubEnv(cwd)), ...(scoped ? scopedEnv : {}), ...runIdentity(runId, options), ...(provider === "claude" ? { HYDRA_QUIET: "0" } : {}), ...options.env, ...secretEnv }, stdout: "pipe", stderr: "pipe" },
+    { cwd, env: { ...agentEnv(githubEnv(cwd)), ...(scoped ? scopedEnv : {}), ...runIdentity(runId, options), ...(provider === "claude" ? { HYDRA_QUIET: "0" } : {}), ...options.env, ...secretEnv }, stdin: command.stdin ?? "ignore", stdout: "pipe", stderr: "pipe" },
   );
   // Why Orca stopped the run itself, if it did: no progress for `idleMs`, or the hard ceiling.
   let stop: RunStop | undefined;

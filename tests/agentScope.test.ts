@@ -107,6 +107,22 @@ test.skipIf(!linux)("a finished run's scope is stopped, so processes it left in 
   process.kill(Number((await readFile(join(dir, "leftover.pid"), "utf8")).trim())); // the fake systemctl kills nothing
 });
 
+test.skipIf(!linux)("a prompt over 128 KB reaches the agent on stdin, not argv (E2BIG at systemd-run)", async () => {
+  // 2026-12-23: an orchestrator wake with a batch of worker reports passed Linux's 128 KB limit for
+  // ONE argument, and `systemd-run` failed with E2BIG on every retry. The fake systemd-run execs its
+  // command, so the old argv form fails here the same way.
+  await fakeClaude(`echo "$#" > "${dir}/argc"; for a in "$@"; do last="$a"; done; printf '%s' "$last" > "${dir}/last"; cat > "${dir}/stdin"
+printf '{"type":"result","subtype":"success","result":"done","is_error":false}'`);
+  const prompt = `- a Markdown bullet first\n${"x".repeat(200_000)}`;
+  const wt = join(dir, "big");
+  await mkdir(wt, { recursive: true });
+  await agent.runAgent(wt, prompt, { repo: "r", branch: "big", provider: "claude" });
+  expect((await finished("big")).response).toBe("done");
+  expect(await readFile(join(dir, "stdin"), "utf8")).toStartWith(prompt); // the whole prompt (plus Orca's suffixes)
+  expect(await readFile(join(dir, "last"), "utf8")).toBe("--include-partial-messages"); // no prompt in argv
+  expect(await calls()).toContain("systemd-run --user --scope"); // through the scope, where E2BIG struck
+});
+
 test.skipIf(!linux)("unscoped (no user bus, lingering off: a laptop or CI): the agent still gets OOM score 500", async () => {
   await rm(join(runtime, "bus"));
   await run("plain");
