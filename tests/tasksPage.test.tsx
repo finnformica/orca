@@ -358,6 +358,37 @@ describe("the Tasks page", () => {
     expect(rows().map((r) => r.dataset.task)).toEqual(["1", "2", "3"]);
   });
 
+  test("a task with many PRs keeps one quick-action group per PR line, never one strip of every icon", async () => {
+    // t1277 (Finn's report): 14 linked PRs each with their own quick actions once read all together
+    // in one row. Three PRs here is enough to prove the row no longer merges them.
+    const n = 3;
+    apiFake.prsData = Array.from({ length: n }, (_, i) => ({
+      number: 200 + i, title: `pr${i}`, branch: `b${i}`, url: `https://x/${200 + i}`, state: "OPEN", isDraft: false,
+      ciStatus: "failing", reviewStatus: "review_required", mergeable: "MERGEABLE", autoMergeEnabled: false,
+    }));
+    apiFake.tasksData = [
+      task({
+        id: 7, title: "Duplication audit", status: "in_progress", shown: "in progress", repo: "r",
+        prs: Array.from({ length: n }, (_, i) => ({ repo: "r", number: 200 + i, state: "OPEN", url: `https://x/${200 + i}`, title: `pr${i}`, branch: `b${i}`, via: "link" as const })),
+      }),
+    ];
+    await open("/");
+    await waitFor(() => rows().length === 1);
+    const row = rows()[0]!;
+    const prRows = all("task-pr-row", row);
+    expect(prRows).toHaveLength(n); // one line per PR, not one shared strip
+    // Every PR's CI is failing: every line gets its own Address PR, each inside that line alone.
+    prRows.forEach((prRow) => {
+      const quick = one("task-row-quick", prRow);
+      expect(quick).toBeDefined();
+      expect(quick!.querySelectorAll('[data-quick-action="addressPr"]')).toHaveLength(1);
+    });
+    // The whole row carries only ONE task-level ⋯, on the last PR's line.
+    expect(all("task-actions-trigger", row)).toHaveLength(1);
+    expect(one("task-actions-trigger", prRows[n - 1]!)).toBeDefined();
+    expect(one("task-actions-trigger", prRows[0]!)).toBeUndefined();
+  });
+
   test("a filter in the URL narrows the list; an empty view says so", async () => {
     seed();
     await open("/?kind=research");
