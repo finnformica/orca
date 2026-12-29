@@ -25,6 +25,7 @@ import { attachCommand, handoffPrompt } from "../../shared/agent";
 import { poll } from "./lib/poll";
 import { notifyLocal, setOrchestratedLookup } from "./lib/notificationStore";
 import { sendToOrchestrator } from "./lib/orchestratorOutbox";
+import { whilePrCloses } from "./lib/taskOverlay";
 
 const KEY = "orca.enrichment";
 const now = () => new Date().toISOString();
@@ -247,6 +248,18 @@ async function withHidden(repo: string, branch: string, op: () => Promise<void>)
   const k = ekey(repo, branch);
   hiding.add(k); notify();
   try { await op(); } finally { hiding.delete(k); notify(); }
+}
+/** Hide these cards while `op` runs elsewhere (a task's close archives them on the bridge), then
+ *  read the board again before they may show. A failure shows them again at once. */
+export async function hideRowsWhile<T>(refs: Pick<Row, "repo" | "branch">[], op: () => Promise<T>): Promise<T> {
+  const keys = refs.map((r) => ekey(r.repo, r.branch)).filter((k) => !hiding.has(k));
+  for (const k of keys) hiding.add(k);
+  notify();
+  try {
+    const out = await op();
+    await refresh().catch(() => {});
+    return out;
+  } finally { for (const k of keys) hiding.delete(k); notify(); }
 }
 
 // ---- optimistic drafts ----
@@ -1240,15 +1253,21 @@ export function setVerified(row: Row, on: boolean) {
 }
 
 /** Hide a card until `until` (ms), archive it (HIDDEN_FOREVER) or show it again (null). The mirror
- *  changes at once; the column is written by its own route (`hiddenUntil` is not a blob field). */
+ *  changes at once; the column is written by its own route (`hiddenUntil` is not a blob field). A
+ *  failed write puts the old value back (unless a later change replaced it) and rethrows for the toast. */
 export async function setHidden(row: Pick<Row, "repo" | "branch">, until: number | null) {
   const k = ekey(row.repo, row.branch);
+  const before = enrichMap[k]?.hiddenUntil;
   const fields: Enrichment = { hiddenUntil: until ?? undefined };
   enrichMap = { ...enrichMap, [k]: { ...enrichMap[k], ...fields } };
   const inFlight = { ...pendingWrites.get(k), ...fields };
   pendingWrites.set(k, inFlight); // a poll that started before the write must not flash it back
   notify();
   try { await api.hideWorkstream(row.repo, row.branch, until); }
+  catch (e) {
+    if (pendingWrites.get(k) === inFlight) { enrichMap = { ...enrichMap, [k]: { ...enrichMap[k], hiddenUntil: before } }; notify(); }
+    throw e;
+  }
   finally { if (pendingWrites.get(k) === inFlight) pendingWrites.delete(k); }
 }
 
@@ -1271,11 +1290,12 @@ export async function merge(row: Row) {
 /** Close a PR without merging and clean up its worktree + local branch + enrichment. */
 export async function closePr(row: Row) {
   if (!row.prNumber) return;
-  await withHidden(row.repo, row.branch, async () => {
+  // The card leaves at once, and every task that lists the PR shows it closed; a failure undoes both.
+  await whilePrCloses(row.repo, row.prNumber, () => withHidden(row.repo, row.branch, async () => {
     await api.closePr(row.repo, row.prNumber!, row.worktreePath, row.branch);
     deleteEnrich(row.repo, row.branch);
     await refresh();
-  });
+  }));
 }
 
 export async function sendSlack(row: Row, kind: "notify" | "bump") {

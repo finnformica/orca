@@ -185,4 +185,26 @@ describe("a task's quick actions", () => {
     expect(location.pathname).toBe("/"); // a click in the dialog never opens the task under it
     expect(apiFake.tasksData.find((t) => t.id === 1)!.shown).toBe("closed without delivery");
   });
+
+  test("Close task is optimistic: the row, its PR and its card go at once; a failure puts them back with a toast", async () => {
+    seed();
+    let release!: () => void;
+    apiFake.closeTaskHold = new Promise((r) => { release = r; });
+    apiFake.closeTaskError = "GitHub refused the close";
+    await open("/");
+    await waitFor(() => rowOf(1));
+    expect(store.assembleRows().some((r) => r.branch === "feat-ci")).toBe(true);
+    await contextmenu(rowOf(1));
+    await pick("Close task");
+    const dialog = await waitFor(() => document.body.querySelector<HTMLDialogElement>('[data-slot="task-close-dialog"][open]'));
+    await act(async () => { dialog.querySelector<HTMLElement>('[data-slot="task-close-confirm"]')!.click(); await flush(); });
+    // The bridge has not answered: the task already left the open list, and its card the board.
+    expect(apiFake.taskCalls.filter(([k]) => k === "close")).toEqual([["close", { id: 1 }]]);
+    expect(rowOf(1)).toBeNull();
+    expect(store.assembleRows().some((r) => r.branch === "feat-ci")).toBe(false);
+    await act(async () => { release(); await flush(); await flush(); });
+    await waitFor(() => rowOf(1));
+    expect(store.assembleRows().some((r) => r.branch === "feat-ci")).toBe(true);
+    await waitFor(() => document.body.textContent?.includes("GitHub refused the close"));
+  });
 });

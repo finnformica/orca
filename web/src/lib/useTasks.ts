@@ -4,11 +4,11 @@
 // the board's rows change (a PR merged, a run finished, a new branch).
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api";
 import { useWorkstreams } from "../store";
 import { agentKey, taskFinished, tasksByAgent } from "./taskView";
 import type { TaskMention } from "../workstream";
 import { queryClient, useRefetchOnChange } from "./queryClient";
+import { fetchTask, fetchTasks } from "./taskOverlay";
 import type { TaskView } from "../../../shared/tasks";
 
 const LIVE_MS = 10_000;
@@ -20,14 +20,14 @@ function useBoardSignature(): string {
 }
 
 export function useTasks() {
-  const q = useQuery({ queryKey: ["tasks"], queryFn: api.tasks, refetchInterval: LIVE_MS }, queryClient);
+  const q = useQuery({ queryKey: ["tasks"], queryFn: fetchTasks, refetchInterval: LIVE_MS }, queryClient);
   useRefetchOnChange(q.refetch, useBoardSignature());
   return q;
 }
 
 export function useTask(id: number) {
   const q = useQuery({
-    queryKey: ["task", id], queryFn: () => api.task(id).then((r) => r.task), refetchInterval: LIVE_MS,
+    queryKey: ["task", id], queryFn: () => fetchTask(id), refetchInterval: LIVE_MS,
     // The list's copy paints at once; the task's own read replaces it.
     placeholderData: () => queryClient.getQueryData<TaskView[]>(["tasks"])?.find((t) => t.id === id),
   }, queryClient);
@@ -50,6 +50,6 @@ const NONE: TaskView[] = [];
 /** The `@` picker's tasks: the same query cache, read only while an `@` is typed (`enabled`), so a
  *  composer on a page with no task list starts no poll of its own. */
 export function useTaskMentions(enabled: boolean): TaskMention[] {
-  const { data } = useQuery({ queryKey: ["tasks"], queryFn: api.tasks, enabled, staleTime: LIVE_MS }, queryClient);
+  const { data } = useQuery({ queryKey: ["tasks"], queryFn: fetchTasks, enabled, staleTime: LIVE_MS }, queryClient);
   return useMemo(() => (data ?? []).map((t) => ({ id: t.id, title: t.title, done: taskFinished(t), at: t.doneAt ?? t.updatedAt })), [data]);
 }

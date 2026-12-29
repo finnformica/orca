@@ -288,6 +288,17 @@ describe("WorkstreamActions: the redesigned menu", () => {
     expect(menuitem("Unhide")).not.toBeUndefined();
   });
 
+  test("Archive hides the card at once; a failed write puts it back and rethrows for the toast", async () => {
+    apiFake.agentsData = [{ branch: "arch", worktreePath: "/wt/arch", agentStatus: "done" }];
+    await act(async () => { await store.refresh(); });
+    apiFake.hideError = "database unreachable";
+    const hidden = () => store.assembleRows().find((r) => r.branch === "arch")?.hiddenUntil;
+    const write = store.setHidden({ repo: "r", branch: "arch" }, HIDDEN_FOREVER);
+    expect(hidden()).toBe(HIDDEN_FOREVER); // the same frame as the click
+    await expect(write).rejects.toThrow("database unreachable");
+    expect(hidden()).toBeUndefined();
+  });
+
   test("PR ▸ and Slack ▸ keep their verbs", async () => {
     await mount(prRow);
     await openSub("PR");
