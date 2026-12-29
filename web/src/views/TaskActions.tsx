@@ -10,11 +10,12 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, CircleX, ExternalLink, GitPullRequest, Link, ListX, MoreVertical, Timer, TimerOff } from "lucide-react";
-import { disableAutoMerge, mergeWhenGreen, useWorkstreams, type Row } from "../store";
+import { disableAutoMerge, hideRowsWhile, mergeWhenGreen, useWorkstreams, type Row } from "../store";
 import { prMarkdownLink } from "../workstream";
 import { taskActionTargets, type TaskActionTarget } from "@/lib/taskActions";
 import { taskClosePlan } from "@/lib/taskView";
 import { queryClient } from "@/lib/queryClient";
+import { beginTaskClose, endTaskClose } from "@/lib/taskOverlay";
 import { notifyLocal } from "@/lib/notificationStore";
 import { api } from "../api";
 import { copyText } from "@/lib/dialogs";
@@ -95,35 +96,46 @@ export function TaskActions({ t, at, onClose, button = false }: { t: TaskView; a
   );
 }
 
+/** Close a task, optimistically: the task shows closed (and leaves an open-only list), its PRs show
+ *  closed and its cards leave the board in the click's frame. The bridge's close (its PRs on GitHub,
+ *  its cards, the task) runs in the background. A failure puts all of it back and is a toast. A
+ *  module function, not the dialog's: the row that holds the dialog unmounts as the task leaves. */
+export function closeTaskNow(t: TaskView): Promise<void> {
+  const plan = taskClosePlan(t);
+  const undo = beginTaskClose(t);
+  const cards = [...plan.cards, ...plan.prs.flatMap((p) => (p.branch ? [{ repo: p.repo, branch: p.branch }] : []))];
+  return hideRowsWhile(cards, () => api.closeTask(t.id)).then(
+    (r) => {
+      queryClient.setQueryData(["task", t.id], r.task);
+      endTaskClose(t.id);
+      if (r.warnings.length) notifyLocal({ kind: "action_failed", repo: "", title: "Tasks · Close task", label: "Close task", body: r.warnings.join("\n"), copy: r.warnings.join("\n") });
+    },
+    (e) => {
+      undo();
+      endTaskClose(t.id);
+      const error = e instanceof Error ? e.message : String(e);
+      notifyLocal({ kind: "action_failed", repo: "", title: `Tasks · Close task t${t.id}`, label: "Close task failed", body: error, copy: `Action: Close task t${t.id}\nError:\n${error}`, ask: `Close task t${t.id} failed: ${error}. Please investigate.` });
+    },
+  );
+}
+
 /** The confirm of Close task: it names each open PR Orca closes on GitHub and the cards it archives.
  *  A native <dialog>, like the other menu dialogs (RenameDialog): it stays mounted and opens with
  *  showModal(). A Radix Dialog opened from a Radix menu item fights the menu's focus trap. */
 function CloseTaskDialog({ t, open, onClose }: { t: TaskView; open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const plan = taskClosePlan(t);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) { setError(""); d.showModal(); }
+    if (open && !d.open) d.showModal();
     else if (!open && d.open) d.close();
   }, [open]);
-  const close = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const r = await api.closeTask(t.id);
-      queryClient.setQueryData(["task", t.id], r.task);
-      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
-      if (r.warnings.length) notifyLocal({ kind: "action_failed", repo: "", title: "Tasks · Close task", label: "Close task", body: r.warnings.join("\n"), copy: r.warnings.join("\n") });
-      onClose();
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
-  };
+  const close = () => { onClose(); void closeTaskNow(t); };
   return (
     // Clicks and keys in the dialog stop here: the dialog sits inside the task row.
     <dialog ref={ref} data-slot="task-close-dialog" onClose={onClose} onCancel={onClose} onKeyDown={(e) => e.stopPropagation()}
-      onClick={(e) => { e.stopPropagation(); if (e.target === ref.current && !busy) onClose(); }} // backdrop click → close
+      onClick={(e) => { e.stopPropagation(); if (e.target === ref.current) onClose(); }} // backdrop click → close
       className="bg-card text-foreground m-auto w-[28rem] max-w-[90vw] cursor-default rounded-lg border p-0 shadow-modal backdrop:bg-black/50">
       <div className="flex flex-col gap-3 p-4">
         <div className="text-sm font-medium">Close t{t.id}?</div>
@@ -133,10 +145,9 @@ function CloseTaskDialog({ t, open, onClose }: { t: TaskView; open: boolean; onC
           {plan.cards.length > 0 && <li>{plan.cards.length === 1 ? "Orca archives 1 agent card: its agent stops and its worktree goes." : `Orca archives ${plan.cards.length} agent cards: their agents stop and their worktrees go.`}</li>}
           {plan.prs.length === 0 && plan.cards.length === 0 && <li>No PR or agent card changes.</li>}
         </ul>
-        {error && <p className="text-destructive text-xs break-words" data-slot="task-close-error">{error}</p>}
         <div className="flex justify-end gap-2">
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button type="button" size="sm" variant="destructive" data-slot="task-close-confirm" disabled={busy} onClick={() => void close()}>
+          <Button type="button" size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="button" size="sm" variant="destructive" data-slot="task-close-confirm" onClick={close}>
             {plan.prs.length ? `Close task and ${plan.prs.length === 1 ? "PR" : `${plan.prs.length} PRs`}` : "Close task"}
           </Button>
         </div>
