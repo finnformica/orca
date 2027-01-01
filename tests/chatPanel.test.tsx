@@ -951,7 +951,7 @@ test("a worker report waiting in the queue is a muted system line too, not a que
   ]);
   await mount(base);
   const held = container!.querySelector('[data-slot="worker-report-held"]')!;
-  expect(held.textContent).toBe('⚙ r/a "A" — doneheld for the batch');
+  expect(held.textContent).toBe('⚙ r/a "A" — donequeued');
   expect(container!.querySelector('[data-slot="chat-queued"]')!.textContent).toContain("and then deploy it"); // a message of yours still shows as queued
   expect(text()).toContain("queued — sends when the current run finishes");
 });
