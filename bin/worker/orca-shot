@@ -30,7 +30,9 @@
 // the repo's login recipe, and shoots `/path` under the preview URL. It starts no local service.
 // Push first: a worktree ahead of its PR is refused. The default --timeout is then 600s.
 import { copyFileSync } from "fs";
+import { dirname } from "path";
 import { API_PORT } from "../../server/ports";
+import { outPathRefusal } from "../../server/screenshot";
 
 const argv = process.argv.slice(2);
 const body: Record<string, unknown> = { steps: [] as unknown[] };
@@ -94,6 +96,11 @@ if (body.preview) {
   body.maxWaitMs = Math.max(0, timeoutS - 60) * 1000;
 } else if (!body.url) { console.error("orca-shot: a URL is required (e.g. orca-shot http://localhost:5173 --viewport 390x844)"); process.exit(2); }
 timeoutS ??= 100;
+const refuseOut = (dir?: string) => {
+  const why = out && outPathRefusal(out, dir);
+  if (why) { console.error(why); process.exit(2); }
+};
+refuseOut();
 if (!Number.isFinite(timeoutS) || timeoutS <= 0) { console.error("orca-shot: --timeout needs a positive number of seconds"); process.exit(2); }
 
 const controller = new AbortController();
@@ -164,6 +171,7 @@ if (!final || final.error || !final.path) {
   console.error(`orca-shot: ${final?.error ?? "bridge sent no result"}`);
   process.exit(1);
 }
+refuseOut(dirname(final.path));
 if (out) copyFileSync(final.path, out);
 console.log(`shot: ${final.path}${body.label ? ` (${body.label})` : ""}`);
 if (body.console) console.log(final.console?.length ? final.console.map((l) => `console: ${l}`).join("\n") : "console: (no errors)");

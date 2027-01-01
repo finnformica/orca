@@ -11,9 +11,9 @@
 // No dependency: the browser is driven over the Chrome DevTools Protocol on a WebSocket, which Bun
 // has built in. The PNG lands in an `AttachmentStore` — on disk under the state dir for now, behind
 // an interface so it can move to Postgres with the other attachments (PR #152).
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
-import { join } from "path";
+import { basename, dirname, join, resolve } from "path";
 import * as cgroup from "./cgroup";
 import { stateDir } from "./state";
 import { killTree } from "./preview";
@@ -72,7 +72,29 @@ export interface AttachmentStore {
   path(id: string): string | undefined;
 }
 
-export function diskStore(dir = join(stateDir(), "attachments", "shots")): AttachmentStore {
+/** The dir `diskStore` keeps shots in. */
+export const shotsDir = (): string => join(stateDir(), "attachments", "shots");
+
+/** A shot file name the chat, the task card and the PR shots can see (`orcaFile`, `shotRefs`). */
+const SHOT_NAME = /^shot-[\w-]+\.png$/;
+/** `path` with `..` and every symlink in its existing part resolved (the file itself may not exist). */
+function realPath(path: string): string {
+  const abs = resolve(path);
+  try { return realpathSync(abs); } catch {}
+  const parent = dirname(abs);
+  return parent === abs ? abs : join(realPath(parent), basename(abs));
+}
+/** Why `orca-shot --out <out>` must not write: a file in the shots dir whose name does not match
+ *  `SHOT_NAME`, or any file in a subdir of it, is a file nothing shows. Undefined when the copy may
+ *  go ahead: a name that matches, or a path outside the shots dir (a worker's own /tmp copy). */
+export function outPathRefusal(out: string, dir = shotsDir()): string | undefined {
+  const file = realPath(out), shots = realPath(dir);
+  if (!file.startsWith(`${shots}/`)) return undefined;
+  if (dirname(file) === shots && SHOT_NAME.test(basename(file))) return undefined;
+  return `orca-shot: NOT written: ${file.slice(shots.length + 1)} in ${shots} is not shot-<name>.png, so the chat, the task and the PR do not show it. Use --out ${shots}/shot-<name>.png, or --label <word> to keep the bridge name.`;
+}
+
+export function diskStore(dir = shotsDir()): AttachmentStore {
   return {
     async put(name, data) {
       mkdirSync(dir, { recursive: true });

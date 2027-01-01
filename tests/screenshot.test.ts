@@ -2,12 +2,12 @@
 // job. The browser is faked through the injected `launch`; the cap is asserted on the exact argv the
 // real launcher would spawn.
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   LONG_PRESS_DEFAULT_MS, SHOT_MEMORY_MAX_GB, browserCommand, createShooter, diskStore, findBrowser,
-  localStorageScript, parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
+  localStorageScript, outPathRefusal, parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
 } from "../server/screenshot";
 import { WORKER_BIN, agentEnv } from "../server/agent";
 import { native } from "./happydom";
@@ -356,6 +356,62 @@ describe("SHOT4 workers", () => {
       const err = await new Response(proc.stderr).text();
       expect(await proc.exited).toBe(1);
       expect(err).toContain("screenshot queue busy, try again later; do not block on screenshots");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("outPathRefusal: in the shots dir only shot-<name>.png, with .. and symlinks resolved", () => {
+    const root = mkdtempSync(join(tmpdir(), "orca-out-"));
+    const dir = join(root, "attachments", "shots");
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(dir, join(root, "link"));
+    expect(outPathRefusal(join(dir, "shot-spending-desktop.png"), dir)).toBeUndefined();
+    expect(outPathRefusal(join(root, "other", "drill.png"), dir)).toBeUndefined(); // outside: a worker's own copy
+    expect(outPathRefusal("/tmp/drill-crumbs.png", dir)).toBeUndefined();
+    const why = outPathRefusal(join(dir, "drill-crumbs-a-spending-desktop.png"), dir);
+    expect(why).toBe(`orca-shot: NOT written: drill-crumbs-a-spending-desktop.png in ${dir} is not shot-<name>.png, so the chat, the task and the PR do not show it. Use --out ${dir}/shot-<name>.png, or --label <word> to keep the bridge name.`);
+    expect(outPathRefusal(join(dir, "..", "shots", "x.png"), dir)).toContain("NOT written: x.png");
+    expect(outPathRefusal(join(root, "link", "x.png"), dir)).toContain("NOT written: x.png");
+    expect(outPathRefusal(join(dir, "shot-x.jpg"), dir)).toContain("NOT written");
+    expect(outPathRefusal(join(dir, "sub", "shot-x.png"), dir)).toContain("NOT written: sub/shot-x.png");
+  });
+
+  test("--out in the shots dir without shot- exits 2, writes nothing and asks the bridge for nothing", async () => {
+    const state = mkdtempSync(join(tmpdir(), "orca-state-"));
+    const target = join(state, "attachments", "shots", "drill-crumbs.png");
+    let asked = false;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() { asked = true; return native.Response.json({ path: "/tmp/shot-x.png" }); } });
+    try {
+      const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--out", target], {
+        env: { ...process.env, ORCA_STATE_DIR: state, ORCA_URL: `http://127.0.0.1:${server.port}` }, stdout: "pipe", stderr: "pipe",
+      });
+      const err = await new Response(proc.stderr).text();
+      expect(await proc.exited).toBe(2);
+      expect(err).toContain("orca-shot: NOT written: drill-crumbs.png");
+      expect(err).toContain("--label <word> to keep the bridge name");
+      expect(asked).toBe(false);
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("--out outside the shots dir copies the file and still prints the bridge's shot- path", async () => {
+    const state = mkdtempSync(join(tmpdir(), "orca-state-"));
+    const shot = join(state, "attachments", "shots", "shot-2027-01-01T00-00-00-000Z-0123abcd.png");
+    mkdirSync(join(state, "attachments", "shots"), { recursive: true });
+    writeFileSync(shot, PNG);
+    const copy = join(mkdtempSync(join(tmpdir(), "orca-copy-")), "drill-crumbs.png");
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() { return native.Response.json({ path: shot }); } });
+    try {
+      const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--out", copy], {
+        env: { ...process.env, ORCA_STATE_DIR: state, ORCA_URL: `http://127.0.0.1:${server.port}` }, stdout: "pipe", stderr: "pipe",
+      });
+      const out = await new Response(proc.stdout).text();
+      expect(await proc.exited).toBe(0);
+      expect(out.trim()).toBe(`shot: ${shot}`);
+      expect(existsSync(copy)).toBe(true);
     } finally {
       server.stop(true);
     }
