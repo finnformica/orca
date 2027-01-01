@@ -450,7 +450,9 @@ the orchestrator's notes or in a repo's `CLAUDE.md`.
 - **Do not wait for background jobs.** The run ends when the agent stops.
 - **Do not use headless browsers in workers.** Use `orca-shot <url> [--viewport 390x844] [--dark] …`.
   It goes into the queue for the bridge's one browser, which has a memory limit. It prints
-  `shot: <path>`.
+  `shot: <path>`. A screenshot file name starts with `shot-`; use `--label` for a readable suffix.
+  The chat, the task and the PR show no other name. `orca-shot --out` refuses such a name in the
+  shots dir, and the worker report warns about one.
 - **Run heavy commands through the box-wide queue.** It is the only CPU control on the box. Use
   `orca-run --kind test|lint|build|e2e|migrate|serve -- <command>` for tests, Playwright, eslint,
   prettier, `tsc`, builds, database migrations and a local server for a test. It waits for a slot,

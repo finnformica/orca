@@ -222,6 +222,7 @@ describe("SHOT4 workers", () => {
 
   test("worker instructions name orca-shot as the only way to screenshot", () => {
     expect(SCREENSHOTS).toMatch(/ONLY allowed way/);
+    expect(SCREENSHOTS).toContain("A screenshot file name starts with shot-; use --label for a readable suffix");
     expect(followUpPrompt("tweak the header")).toContain(SCREENSHOTS);
   });
 

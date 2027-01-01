@@ -29,6 +29,11 @@
 // worktree's branch (or PR N), waits until the preview of its head commit is ready, signs in with
 // the repo's login recipe, and shoots `/path` under the preview URL. It starts no local service.
 // Push first: a worktree ahead of its PR is refused. The default --timeout is then 600s.
+//
+// A screenshot file name starts with shot-; use --label for a readable suffix. An --out in the
+// shots dir (<state dir>/attachments/shots) with another name exits 2 and writes nothing
+// (outPathRefusal), because the chat, the task and the PR show only shot-<name>.png there. An
+// --out elsewhere (a /tmp copy) is allowed, and the `shot:` line still names the bridge's file.
 import { copyFileSync } from "fs";
 import { dirname } from "path";
 import { API_PORT } from "../../server/ports";
