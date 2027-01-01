@@ -2,16 +2,16 @@
 // job. The browser is faked through the injected `launch`; the cap is asserted on the exact argv the
 // real launcher would spawn.
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   LONG_PRESS_DEFAULT_MS, SHOT_MEMORY_MAX_GB, browserCommand, createShooter, diskStore, findBrowser,
-  localStorageScript, parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
+  localStorageScript, outPathRefusal, parseShotRequest, type BrowserSession, type Launch, type ShotRequest,
 } from "../server/screenshot";
 import { WORKER_BIN, agentEnv } from "../server/agent";
 import { native } from "./happydom";
-import { SCREENSHOTS, followUpPrompt, reportedShots, workerEvent } from "../web/src/workstream";
+import { SCREENSHOTS, followUpPrompt, reportedShots, unprefixedShots, workerEvent } from "../web/src/workstream";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 const req: ShotRequest = { url: "http://localhost:5173/", viewport: { width: 390, height: 844 } };
@@ -222,6 +222,7 @@ describe("SHOT4 workers", () => {
 
   test("worker instructions name orca-shot as the only way to screenshot", () => {
     expect(SCREENSHOTS).toMatch(/ONLY allowed way/);
+    expect(SCREENSHOTS).toContain("A screenshot file name starts with shot-; use --label for a readable suffix");
     expect(followUpPrompt("tweak the header")).toContain(SCREENSHOTS);
   });
 
@@ -234,6 +235,18 @@ describe("SHOT4 workers", () => {
     const report = workerEvent({ repo: "orca", branch: "b", runId: "r1", status: "done", response });
     expect(report).toContain("Screenshots (Read to view):");
     expect(report).toContain("- after: /home/o/.orca/attachments/shots/");
+  });
+
+  test("a reply that names shots without the shot- prefix gets one warning line in the worker report", () => {
+    const dir = "/home/o/.orca/attachments/shots";
+    const response = `Done.\n## Verification\n- shot: ${dir}/shot-2026-10-13T20-00-00-000Z-ab12cd34-after.png\n- ![desktop](${dir}/drill-crumbs-a-spending-desktop.png)\n- ${dir}/drill-crumbs-b.png, and again ${dir}/drill-crumbs-b.png.`;
+    expect(unprefixedShots(response)).toEqual(["drill-crumbs-a-spending-desktop.png", "drill-crumbs-b.png"]);
+    const report = workerEvent({ repo: "net-worth", branch: "b", runId: "r1", status: "done", response });
+    expect(report).toContain("- after: /home/o/.orca/attachments/shots/shot-");
+    expect(report.split("\n").filter((l) => l.startsWith("⚠"))).toEqual(["⚠ 2 screenshots named without the shot- prefix are not visible: drill-crumbs-a-spending-desktop.png, drill-crumbs-b.png"]);
+    const one = workerEvent({ repo: "r", branch: "b", runId: "r2", status: "done", response: "see /tmp/x.png", outcome: { outcome: "ok", verification: [`${dir}/home.jpg`], decisions: [], remaining: [], commits: [] } });
+    expect(one).toContain("⚠ 1 screenshot named without the shot- prefix is not visible: home.jpg");
+    expect(workerEvent({ repo: "r", branch: "b", runId: "r3", status: "done", response: `shot: ${dir}/shot-x.png and /tmp/drill.png` })).not.toContain("⚠");
   });
 
   test("orca-shot carries its flags to the bridge in order and prints the shot's path", async () => {
@@ -356,6 +369,62 @@ describe("SHOT4 workers", () => {
       const err = await new Response(proc.stderr).text();
       expect(await proc.exited).toBe(1);
       expect(err).toContain("screenshot queue busy, try again later; do not block on screenshots");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("outPathRefusal: in the shots dir only shot-<name>.png, with .. and symlinks resolved", () => {
+    const root = mkdtempSync(join(tmpdir(), "orca-out-"));
+    const dir = join(root, "attachments", "shots");
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(dir, join(root, "link"));
+    expect(outPathRefusal(join(dir, "shot-spending-desktop.png"), dir)).toBeUndefined();
+    expect(outPathRefusal(join(root, "other", "drill.png"), dir)).toBeUndefined(); // outside: a worker's own copy
+    expect(outPathRefusal("/tmp/drill-crumbs.png", dir)).toBeUndefined();
+    const why = outPathRefusal(join(dir, "drill-crumbs-a-spending-desktop.png"), dir);
+    expect(why).toBe(`orca-shot: NOT written: drill-crumbs-a-spending-desktop.png in ${dir} is not shot-<name>.png, so the chat, the task and the PR do not show it. Use --out ${dir}/shot-<name>.png, or --label <word> to keep the bridge name.`);
+    expect(outPathRefusal(join(dir, "..", "shots", "x.png"), dir)).toContain("NOT written: x.png");
+    expect(outPathRefusal(join(root, "link", "x.png"), dir)).toContain("NOT written: x.png");
+    expect(outPathRefusal(join(dir, "shot-x.jpg"), dir)).toContain("NOT written");
+    expect(outPathRefusal(join(dir, "sub", "shot-x.png"), dir)).toContain("NOT written: sub/shot-x.png");
+  });
+
+  test("--out in the shots dir without shot- exits 2, writes nothing and asks the bridge for nothing", async () => {
+    const state = mkdtempSync(join(tmpdir(), "orca-state-"));
+    const target = join(state, "attachments", "shots", "drill-crumbs.png");
+    let asked = false;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() { asked = true; return native.Response.json({ path: "/tmp/shot-x.png" }); } });
+    try {
+      const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--out", target], {
+        env: { ...process.env, ORCA_STATE_DIR: state, ORCA_URL: `http://127.0.0.1:${server.port}` }, stdout: "pipe", stderr: "pipe",
+      });
+      const err = await new Response(proc.stderr).text();
+      expect(await proc.exited).toBe(2);
+      expect(err).toContain("orca-shot: NOT written: drill-crumbs.png");
+      expect(err).toContain("--label <word> to keep the bridge name");
+      expect(asked).toBe(false);
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("--out outside the shots dir copies the file and still prints the bridge's shot- path", async () => {
+    const state = mkdtempSync(join(tmpdir(), "orca-state-"));
+    const shot = join(state, "attachments", "shots", "shot-2027-01-01T00-00-00-000Z-0123abcd.png");
+    mkdirSync(join(state, "attachments", "shots"), { recursive: true });
+    writeFileSync(shot, PNG);
+    const copy = join(mkdtempSync(join(tmpdir(), "orca-copy-")), "drill-crumbs.png");
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() { return native.Response.json({ path: shot }); } });
+    try {
+      const proc = Bun.spawn([join(WORKER_BIN, "orca-shot"), "http://localhost:5173/", "--out", copy], {
+        env: { ...process.env, ORCA_STATE_DIR: state, ORCA_URL: `http://127.0.0.1:${server.port}` }, stdout: "pipe", stderr: "pipe",
+      });
+      const out = await new Response(proc.stdout).text();
+      expect(await proc.exited).toBe(0);
+      expect(out.trim()).toBe(`shot: ${shot}`);
+      expect(existsSync(copy)).toBe(true);
     } finally {
       server.stop(true);
     }

@@ -385,7 +385,7 @@ export const KEEP_PR_TEXT_IN_SYNC = "After your changes, read the PR's current t
 /** How to show a file in the Orca chat (`replyAttachments`). In SCREENSHOTS, so every
  *  worker has it, and in every orchestrator wake. */
 export const CHAT_IMAGES = "The Orca chat attaches a file to your reply when the reply names its path under the Orca attachments dir: a plain line shot: <path>, a bare path, or a markdown image of one, ![label](<path>). An image shows as a thumbnail, another file as a download chip. Do not put the path in backticks or a code block: there it stays text. To show the user a screenshot or a file, put its path in your reply like that. Do not upload it elsewhere for them.";
-export const SCREENSHOTS = "To see a UI, the ONLY allowed way to take a screenshot is `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--press <key>] [--type <text>] [--hover <sel>] [--scroll <y|sel>] [--local-storage key=value] [--label before|after] [--console]` (it queues on Orca's one memory-capped browser and prints `shot: <path>`; Read the PNG to look at it). If a page shows blank or a spinner, add `--console` to print its exceptions and failed requests. `--click` is a real mouse click, so it opens a Radix UI dropdown/menu trigger (those open on pointerdown, not plain `click`); `--press <key>` sends a named key (Enter, Escape, ArrowDown, …), repeatable and ordered with `--click`, for navigating a menu once it's open. `--type <text>` types into the focused field (`--click` it first). `--local-storage key=value` (repeatable) sets window.localStorage before the page's own scripts run, to skip a first-run UI (a welcome tour, a cookie banner) that renders over every page. Never launch a browser yourself: chrome-devtools-mcp, playwright-mcp, @playwright/mcp, Playwright browser launches outside tests and puppeteer are banned. orca-shot is the only way to look at a page. Orca kills any other browser in an agent's scope and flags the workstream. Run Playwright e2e tests only in the test queue's e2e slot (`orca-run --kind e2e -- <command>`). Screenshots are optional: commit and push your work FIRST, then take one only if it helps; if it times out or the queue is busy, give up and move on rather than retrying. For a UI change, list each before/after shot line in your Verification on its own line as shot: <path>, with no backticks around it, so the chat attaches the image. To run Orca itself for a screenshot, use `scripts/preview-orca.sh` (a read-only preview bridge) — never start `server/index.ts` or `bun run dev` directly: a full bridge left running from a worktree acts on the shared database with stale code. If the repo deploys a remote PR preview, take the final screenshots from that preview: commit and push first, then run `orca-shot --preview [/path] [--pr N] [the same flags]` with a Bash timeout of 10 minutes (it waits for the deploy of your pushed head commit and signs in). Use a local stack only to debug, never for the final screenshots. If it says there is no open PR, do not open one: say in Remaining that the preview screenshots wait on a PR, and the orchestrator opens a draft PR early and asks you for them. If it says the repo has no remotePreview, shoot a URL as above. " + CHAT_IMAGES;
+export const SCREENSHOTS = "To see a UI, the ONLY allowed way to take a screenshot is `orca-shot <url> [--viewport 390x844] [--dark] [--wait-for <sel>] [--click <sel>] [--press <key>] [--type <text>] [--hover <sel>] [--scroll <y|sel>] [--local-storage key=value] [--label before|after] [--console]` (it queues on Orca's one memory-capped browser and prints `shot: <path>`; Read the PNG to look at it). A screenshot file name starts with shot-; use --label for a readable suffix (the chat, the task and the PR show no other name, and orca-shot refuses an --out in the shots dir without it). If a page shows blank or a spinner, add `--console` to print its exceptions and failed requests. `--click` is a real mouse click, so it opens a Radix UI dropdown/menu trigger (those open on pointerdown, not plain `click`); `--press <key>` sends a named key (Enter, Escape, ArrowDown, …), repeatable and ordered with `--click`, for navigating a menu once it's open. `--type <text>` types into the focused field (`--click` it first). `--local-storage key=value` (repeatable) sets window.localStorage before the page's own scripts run, to skip a first-run UI (a welcome tour, a cookie banner) that renders over every page. Never launch a browser yourself: chrome-devtools-mcp, playwright-mcp, @playwright/mcp, Playwright browser launches outside tests and puppeteer are banned. orca-shot is the only way to look at a page. Orca kills any other browser in an agent's scope and flags the workstream. Run Playwright e2e tests only in the test queue's e2e slot (`orca-run --kind e2e -- <command>`). Screenshots are optional: commit and push your work FIRST, then take one only if it helps; if it times out or the queue is busy, give up and move on rather than retrying. For a UI change, list each before/after shot line in your Verification on its own line as shot: <path>, with no backticks around it, so the chat attaches the image. To run Orca itself for a screenshot, use `scripts/preview-orca.sh` (a read-only preview bridge) — never start `server/index.ts` or `bun run dev` directly: a full bridge left running from a worktree acts on the shared database with stale code. If the repo deploys a remote PR preview, take the final screenshots from that preview: commit and push first, then run `orca-shot --preview [/path] [--pr N] [the same flags]` with a Bash timeout of 10 minutes (it waits for the deploy of your pushed head commit and signs in). Use a local stack only to debug, never for the final screenshots. If it says there is no open PR, do not open one: say in Remaining that the preview screenshots wait on a PR, and the orchestrator opens a draft PR early and asks you for them. If it says the repo has no remotePreview, shoot a URL as above. " + CHAT_IMAGES;
 
 // A headless run narrates almost nothing by default: one real run produced 11 text blocks against 97
 // tool calls, so the chat showed a list of commands and nothing about why. Claude's own reasoning is
@@ -1498,6 +1498,20 @@ export function reportedShots(text: string): string[] {
   return [...seen.values()].slice(0, 8);
 }
 
+/** The image files under `/attachments/shots/` a reply names that are not `shot-<name>.png` (a
+ *  worker's `cp` or an old `orca-shot --out`): the chat, the task and the PR show none of them. Pure. */
+export function unprefixedShots(text: string): string[] {
+  const names = [...text.matchAll(/\/attachments\/shots\/([\w.-]+\.(?:png|jpe?g|webp|gif))(?![\w.-])/gi)].map((m) => m[1]!);
+  return [...new Set(names.filter((n) => !/^shot-[\w-]+\.png$/.test(n)))];
+}
+/** The worker report's warning for `unprefixedShots`, or undefined when there are none. Pure. */
+function unprefixedShotsLine(text: string): string | undefined {
+  const names = unprefixedShots(text);
+  if (!names.length) return undefined;
+  const n = names.length;
+  return `⚠ ${n} screenshot${n === 1 ? "" : "s"} named without the shot- prefix ${n === 1 ? "is" : "are"} not visible: ${names.slice(0, 8).join(", ")}${n > 8 ? ", …" : ""}`;
+}
+
 /** One `orca-shot` PNG a reply names: its id (`/api/screenshots/<id>` serves it), the path the
  *  worker printed, the `--label` kept in its file name and when it was taken (also in the name). */
 export type ShotRef = { id: string; path: string; label?: string; at?: number };
@@ -1648,6 +1662,8 @@ export function workerEvent(input: {
 }): string {
   const { outcome: o, check } = input;
   const list = (label: string, items: string[] | undefined) => (items?.length ? [`${label}:`, ...items.map((i) => `- ${i}`)] : []);
+  const replyText = [input.response ?? "", ...(o?.verification ?? [])].join("\n");
+  const unprefixed = unprefixedShotsLine(replyText);
   return [
     `${WORKER_EVENT_MARKER} ${input.repo}/${input.branch}${input.title ? ` "${input.title}"` : ""} — ${input.stop ? runStopLabel(input.stop) : input.status}`,
     ...(check ? [checkLine(check)] : []),
@@ -1657,7 +1673,8 @@ export function workerEvent(input: {
     ...(o ? [`Outcome: ${clip(o.outcome, 1500)}`, ...list("Remaining", o.remaining), ...list("Decisions", o.decisions), ...list("Commits", o.commits)]
       : [`Response: ${clip(input.response ?? "(none)", 1500)}`]),
     ...list("Denied tool calls (scoped mode — tell the user if the work needs them)", input.denied?.slice(0, 10)),
-    ...list("Screenshots (Read to view)", reportedShots([input.response ?? "", ...(o?.verification ?? [])].join("\n"))),
+    ...list("Screenshots (Read to view)", reportedShots(replyText)),
+    ...(unprefixed ? [unprefixed] : []),
     `Full turn: orca read --run ${input.runId}`,
   ].join("\n");
 }
