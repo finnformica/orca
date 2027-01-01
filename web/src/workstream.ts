@@ -1498,6 +1498,20 @@ export function reportedShots(text: string): string[] {
   return [...seen.values()].slice(0, 8);
 }
 
+/** The image files under `/attachments/shots/` a reply names that are not `shot-<name>.png` (a
+ *  worker's `cp` or an old `orca-shot --out`): the chat, the task and the PR show none of them. Pure. */
+export function unprefixedShots(text: string): string[] {
+  const names = [...text.matchAll(/\/attachments\/shots\/([\w.-]+\.(?:png|jpe?g|webp|gif))(?![\w.-])/gi)].map((m) => m[1]!);
+  return [...new Set(names.filter((n) => !/^shot-[\w-]+\.png$/.test(n)))];
+}
+/** The worker report's warning for `unprefixedShots`, or undefined when there are none. Pure. */
+function unprefixedShotsLine(text: string): string | undefined {
+  const names = unprefixedShots(text);
+  if (!names.length) return undefined;
+  const n = names.length;
+  return `⚠ ${n} screenshot${n === 1 ? "" : "s"} named without the shot- prefix ${n === 1 ? "is" : "are"} not visible: ${names.slice(0, 8).join(", ")}${n > 8 ? ", …" : ""}`;
+}
+
 /** One `orca-shot` PNG a reply names: its id (`/api/screenshots/<id>` serves it), the path the
  *  worker printed, the `--label` kept in its file name and when it was taken (also in the name). */
 export type ShotRef = { id: string; path: string; label?: string; at?: number };
@@ -1648,6 +1662,8 @@ export function workerEvent(input: {
 }): string {
   const { outcome: o, check } = input;
   const list = (label: string, items: string[] | undefined) => (items?.length ? [`${label}:`, ...items.map((i) => `- ${i}`)] : []);
+  const replyText = [input.response ?? "", ...(o?.verification ?? [])].join("\n");
+  const unprefixed = unprefixedShotsLine(replyText);
   return [
     `${WORKER_EVENT_MARKER} ${input.repo}/${input.branch}${input.title ? ` "${input.title}"` : ""} — ${input.stop ? runStopLabel(input.stop) : input.status}`,
     ...(check ? [checkLine(check)] : []),
@@ -1657,7 +1673,8 @@ export function workerEvent(input: {
     ...(o ? [`Outcome: ${clip(o.outcome, 1500)}`, ...list("Remaining", o.remaining), ...list("Decisions", o.decisions), ...list("Commits", o.commits)]
       : [`Response: ${clip(input.response ?? "(none)", 1500)}`]),
     ...list("Denied tool calls (scoped mode — tell the user if the work needs them)", input.denied?.slice(0, 10)),
-    ...list("Screenshots (Read to view)", reportedShots([input.response ?? "", ...(o?.verification ?? [])].join("\n"))),
+    ...list("Screenshots (Read to view)", reportedShots(replyText)),
+    ...(unprefixed ? [unprefixed] : []),
     `Full turn: orca read --run ${input.runId}`,
   ].join("\n");
 }

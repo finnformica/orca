@@ -11,7 +11,7 @@ import {
 } from "../server/screenshot";
 import { WORKER_BIN, agentEnv } from "../server/agent";
 import { native } from "./happydom";
-import { SCREENSHOTS, followUpPrompt, reportedShots, workerEvent } from "../web/src/workstream";
+import { SCREENSHOTS, followUpPrompt, reportedShots, unprefixedShots, workerEvent } from "../web/src/workstream";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 const req: ShotRequest = { url: "http://localhost:5173/", viewport: { width: 390, height: 844 } };
@@ -234,6 +234,18 @@ describe("SHOT4 workers", () => {
     const report = workerEvent({ repo: "orca", branch: "b", runId: "r1", status: "done", response });
     expect(report).toContain("Screenshots (Read to view):");
     expect(report).toContain("- after: /home/o/.orca/attachments/shots/");
+  });
+
+  test("a reply that names shots without the shot- prefix gets one warning line in the worker report", () => {
+    const dir = "/home/o/.orca/attachments/shots";
+    const response = `Done.\n## Verification\n- shot: ${dir}/shot-2026-10-13T20-00-00-000Z-ab12cd34-after.png\n- ![desktop](${dir}/drill-crumbs-a-spending-desktop.png)\n- ${dir}/drill-crumbs-b.png, and again ${dir}/drill-crumbs-b.png.`;
+    expect(unprefixedShots(response)).toEqual(["drill-crumbs-a-spending-desktop.png", "drill-crumbs-b.png"]);
+    const report = workerEvent({ repo: "net-worth", branch: "b", runId: "r1", status: "done", response });
+    expect(report).toContain("- after: /home/o/.orca/attachments/shots/shot-");
+    expect(report.split("\n").filter((l) => l.startsWith("⚠"))).toEqual(["⚠ 2 screenshots named without the shot- prefix are not visible: drill-crumbs-a-spending-desktop.png, drill-crumbs-b.png"]);
+    const one = workerEvent({ repo: "r", branch: "b", runId: "r2", status: "done", response: "see /tmp/x.png", outcome: { outcome: "ok", verification: [`${dir}/home.jpg`], decisions: [], remaining: [], commits: [] } });
+    expect(one).toContain("⚠ 1 screenshot named without the shot- prefix is not visible: home.jpg");
+    expect(workerEvent({ repo: "r", branch: "b", runId: "r3", status: "done", response: `shot: ${dir}/shot-x.png and /tmp/drill.png` })).not.toContain("⚠");
   });
 
   test("orca-shot carries its flags to the bridge in order and prints the shot's path", async () => {
