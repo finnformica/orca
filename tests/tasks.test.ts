@@ -326,18 +326,28 @@ describe("store, backfill, verbs and routes", () => {
     await tasks.update(reported.id, { status: "done", report: "Report /home/orca/research/flake.md" });
     expect((await tasks.get(reported.id))!).toMatchObject({ status: "done", shown: "awaiting delivery" });
 
+    // Stored done, its only linked PR closed with no merge and no report: closed without delivery.
+    // This is finished work too, so the open (default) list must hide it just like "done".
+    const abandoned = await tasks.create({ title: "Drop the old cache", repo: "r" });
+    await tasks.link(abandoned.id, { prs: ["r#23"], by: "user" });
+    await db.upsertPrStates([pr(23, "feat-drop-cache", "CLOSED")]);
+    await tasks.update(abandoned.id, { status: "done" });
+    expect((await tasks.get(abandoned.id))!).toMatchObject({ status: "done", shown: "closed without delivery" });
+
     const open = (await tasks.list({})).map((t) => t.id);
     expect(open).toContain(awaiting.id); // shown "awaiting delivery": still open work
     expect(open).toContain(reported.id); // a report does not deliver while its PR is open
     expect(open).not.toContain(merged.id); // shown "done": no longer open work
+    expect(open).not.toContain(abandoned.id); // shown "closed without delivery": no longer open work either
 
     const done = (await tasks.list({ status: "done" })).map((t) => t.id);
     expect(done).toContain(merged.id); // shown "done", even though stored status is in_progress
     expect(done).not.toContain(awaiting.id); // stored "done", but shown "awaiting delivery": not really done
     expect(done).not.toContain(reported.id); // stored "done" with a report, but its PR is still open
+    expect(done).not.toContain(abandoned.id); // shown "closed without delivery", not "done"
 
     const all = (await tasks.list({ all: true })).map((t) => t.id);
-    expect(all).toEqual(expect.arrayContaining([merged.id, awaiting.id]));
+    expect(all).toEqual(expect.arrayContaining([merged.id, awaiting.id, abandoned.id]));
   });
 
   test("T7: orca task link --pr refuses a second PR and names the new-task path; --force links it", async () => {
