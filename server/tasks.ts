@@ -106,11 +106,13 @@ async function must(id: number): Promise<TaskView> {
 
 export type ListFilter = { all?: boolean; status?: TaskStatus; kind?: TaskKind; repo?: string; owner?: string; limit?: number };
 
-/** Tasks, newest change first. Open ones (SHOWN state not done) unless `all` or a `status` — a
- *  status filter also matches the shown state, not the stored one, so a stored-done task still
- *  awaiting its PR reads as its shown state, not "done" (docs/design/task-first.md §5). The shown
- *  state needs the PR join `views()` does, so the filter runs after it; the limit is applied after
- *  the filter too (kind/repo/owner, which do not depend on PRs, still narrow the SQL query). */
+/** Tasks, newest change first. Open ones (SHOWN state not done and not closed without delivery)
+ *  unless `all` or a `status` — a status filter also matches the shown state, not the stored one,
+ *  so a stored-done task still awaiting its PR reads as its shown state, not "done"
+ *  (docs/design/task-first.md §5). A task closed with no delivery is finished too: it never comes
+ *  back as open work. The shown state needs the PR join `views()` does, so the filter runs after
+ *  it; the limit is applied after the filter too (kind/repo/owner, which do not depend on PRs,
+ *  still narrow the SQL query). */
 export async function list(f: ListFilter = {}): Promise<TaskView[]> {
   const rows = await db.withRetry((sql) => sql`
     SELECT * FROM task WHERE user_id = ${user()}
@@ -119,7 +121,7 @@ export async function list(f: ListFilter = {}): Promise<TaskView[]> {
       AND (${f.owner ?? null}::text IS NULL OR owner_agent = ${f.owner ?? null})
     ORDER BY updated_at DESC, id DESC` as Promise<Row[]>);
   const views_ = await views(rows.map(toTask));
-  const open = f.status ? (t: TaskView) => t.shown === statusLabel(f.status!) : f.all ? () => true : (t: TaskView) => t.shown !== "done";
+  const open = f.status ? (t: TaskView) => t.shown === statusLabel(f.status!) : f.all ? () => true : (t: TaskView) => t.shown !== "done" && t.shown !== "closed without delivery";
   return views_.filter(open).slice(0, f.limit ?? 200);
 }
 

@@ -215,12 +215,13 @@ export const api = {
   memoryCore: (agent = ""): Promise<MemoryCore> => get(`/api/memory/core${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`).then(res),
   writeMemory: (body: { owner: string; title: string; body: string; tags?: string[]; importance?: number }): Promise<{ memory: Memory }> => post("/api/memory", body),
   changeMemory: (id: number, body: Record<string, unknown> & { action: "edit" | "pin" | "unpin" | "trust" | "state" | "revert" }): Promise<{ memory: Memory }> => post(`/api/memory/${id}`, body),
-  // The Tasks page (server/taskRoutes.ts). Open tasks, plus the done ones: a done task with an open PR
-  // still awaits delivery, and the open list alone never shows it. Two reads, so old done tasks
-  // never push an open one past the server's limit.
+  // The Tasks page (server/taskRoutes.ts). Open tasks, plus every other one: a done task with an
+  // open PR still awaits delivery, and the open list alone never shows it, nor a closed-without-
+  // delivery task the client's own "Show done" view still needs. Two reads, so the many finished
+  // tasks never push an open one past the server's limit.
   tasks: async (): Promise<TaskView[]> => {
-    const [open, done] = await Promise.all([get("/api/tasks").then(res), get("/api/tasks?status=done").then(res)]) as { tasks: TaskView[] }[];
-    return [...open!.tasks, ...done!.tasks.filter((d) => !open!.tasks.some((t) => t.id === d.id))];
+    const [open, rest] = await Promise.all([get("/api/tasks").then(res), get("/api/tasks?all=1").then(res)]) as { tasks: TaskView[] }[];
+    return [...open!.tasks, ...rest!.tasks.filter((d) => !open!.tasks.some((t) => t.id === d.id))];
   },
   task: (id: number): Promise<{ task: TaskView }> => get(`/api/tasks/${id}`).then(res),
   /** Each linked worker's and errand's newest turns (archived ones too), for the outcome summary. */
